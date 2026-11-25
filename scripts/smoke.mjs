@@ -1,6 +1,6 @@
 /**
  * 本机冒烟测试：起服务，跑一遍全部路由——单页 HTML、页图、清晰页图、缩略图、整本页、
- * 命中矩形、全书搜索（NDJSON）、原始文件。
+ * 命中矩形、全书搜索（NDJSON）、目录（书签）、原始文件。
  *
  * 用法：node scripts/smoke.mjs <pdf 路径> [PDF 页序] [搜索词]
  */
@@ -39,7 +39,7 @@ try {
     if (!res.ok) fail(`/v 返回 ${res.status}`)
     return res.text()
   })
-  const total = Number(/共 (\d+) 页/.exec(html)?.[1] ?? 0)
+  const total = Number(/<span class="total">\/\s*(\d+)/.exec(html)?.[1] ?? 0)
   if (!total) fail('/v 里没有页数')
   for (const needle of ['findInput', 'createFinder', 'pdfhl-layer', '/search/', 'pdftext-layer', '/l/', 'pdfcopy-btn', 'pdfmenu', 'zoomIn', 'zoomReset']) {
     if (!html.includes(needle)) fail(`/v 缺少搜索/文字层/缩放相关片段：${needle}`)
@@ -161,6 +161,28 @@ try {
     if (!done2 || done2.matched !== matched) fail('两次搜索结果不一致')
     console.log(`search 复跑             ${Math.round(performance.now() - t2)} ms（索引命中）`)
   }
+
+  // 10. 目录（PDF 书签）：条目带标题、层级、页码；页码落在书内
+  const toc = await timed('/o 目录', async () => {
+    const res = await fetch(`${base}/o/${id}`)
+    if (!res.ok) fail(`/o 返回 ${res.status}`)
+    return res.json()
+  })
+  if (!Array.isArray(toc.items)) fail('/o 没有返回 items 数组')
+  for (const entry of toc.items) {
+    if (typeof entry.t !== 'string' || !entry.t) fail('/o 条目缺少标题')
+    if (!Number.isInteger(entry.d) || entry.d < 0) fail(`/o 条目层级异常：${JSON.stringify(entry)}`)
+    if (!Number.isInteger(entry.p) || entry.p < 0 || entry.p > total) fail(`/o 条目页码越界：${JSON.stringify(entry)}`)
+  }
+  if (toc.items.length === 0) console.log('  ! 这份 PDF 没有书签')
+  if (!html.includes('id="tocBtn"') || !html.includes('createToc')) fail('/v 缺少目录入口')
+  if (!docHtml.includes('id="tocBtn"') || !docHtml.includes('createToc')) fail('/d 缺少目录入口')
+
+  // 11. 整本浏览：页面本身与页码都不是入口，模式切换只在顶栏一个按钮上
+  if (/<a class="page"/.test(docHtml)) fail('/d 页面仍是整块链接')
+  if (docHtml.includes('title="单独看这一页"')) fail('/d 页面上还留着「单页」按钮')
+  if (!/<span class="pn">第 \d+ 页<\/span>/.test(docHtml)) fail('/d 页码标记缺失')
+  if (!/class="open" href="\/v\//.test(docHtml)) fail('/d 顶栏缺少单页模式入口')
 
   console.log('')
   console.log(`viewer ok   http://127.0.0.1:${port}`)

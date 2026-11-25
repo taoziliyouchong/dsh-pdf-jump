@@ -39,6 +39,14 @@ The text layer only serves selection: page rendering and sharpness are unchanged
 - Shortcuts: `Ctrl+=` zoom in, `Ctrl+-` zoom out, `Ctrl+0` back to 100% (fit width).
 - 100% means fit-to-sidebar width; past that the page scrolls horizontally. Works in both the single-page and whole-document views, keeps the zoom across page turns, and search highlights and selected text scale with the page.
 
+## Outline (PDF bookmarks)
+
+The **Outline** button in the toolbar opens a left drawer listing the PDF's own bookmarks as chapters, indented by level; clicking one jumps to that page. A filter box at the top narrows the list by title, which is faster than paging through a long manual. PDFs without bookmarks do not show the button, and everything else works as usual. Both the single-page and whole-document views have this entry.
+
+## Theme (light / dark)
+
+The rightmost toolbar button switches between light and dark; the icon shows the current theme (moon = dark, sun = light). Dark is the default. The choice is remembered and applies to both views the next time you open a PDF. Page images are not inverted — only the interface colours change: toolbar, page background, outline and search panels, and the toast.
+
 ## Install
 
 ```sh
@@ -68,6 +76,8 @@ Requires DSH >= 0.2.1-alpha.1 (lower bound inferred from the services and slots 
 | Jump to a page inside the whole-document view | Page box at the top, or a `#p40` URL |
 | Find a word in a manual | Ctrl+F in the viewer (single page and whole-document view) |
 | Copy text from a page | Drag over the text, click the floating **Copy** button, or use Ctrl+C / the right-click menu |
+| Jump by chapter | Toolbar **Outline** → click a chapter (PDF bookmarks) |
+| Switch light / dark | The sun / moon button at the far right of the toolbar |
 | Zoom the page | Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0, or the toolbar **− 100% +** |
 | Skip model judgement and open directly | `/pdf <file or fragment> [page]` |
 | Extract text / metadata | install the `dsh-pdf` plugin and use its `pdf_info` / `pdf_extract_text` |
@@ -82,8 +92,9 @@ Both tools accept an absolute/relative path or a file-name fragment; relative pa
 - Rendering runs in a **persistent child process** (`lib/render-worker.mjs`): each PDF is parsed once and a page takes 0.15–0.3 s. If another plugin in the same host ships a different pdf.js version, the later one rewrites `globalThis.pdfjsWorker` and mixing both in one process fails with "API version … does not match Worker version …"; the child has its own module graph and globals, so they cannot interfere. The child renders pages serially, and the queue is ordered "page the user wants → page in the whole-document view → thumbnail → prefetch". Concurrent requests for the same page are merged into one render, and pending prefetch work is dropped when the user turns the page, so fast flipping does not slow down. The process is replaced after 10 idle minutes or when it exceeds 1.2 GB resident memory; the next request restarts it.
 - Full-text search: the first search extracts the text of every page in a one-shot child process (`lib/text-child.mjs`) and caches the index; the host scans that index and streams hits page by page (NDJSON). Highlights come from the current page's text layout (`/x/<id>/<page>?q=`) and are positioned as percentages of the page size, independent of the render scale. The same layout feeds the transparent text layer (`/l/<id>/<page>`) used for selection and copying.
 - Whole-document view fills the list with 0.8× JPEG thumbnails first (tens of milliseconds per page) and swaps each page to a 1.5× PNG as it scrolls into view (about a third of the 2× byte size). Every page carries an anchor (`#p40`); the page box at the top scrolls to the requested page.
+- Outline: the PDF bookmarks are read once in the render child and cached per file (re-read only when the file changes), flattened to title / level / page number. A PDF without bookmarks returns an empty list and the viewer hides the entry.
 - The `/pdf` command always goes through `pdf-view` (single-page mode), starting at page 1 when no page is given; call `pdf-open` directly (or ask for the native preview) when you want the native viewer.
-- Viewer URLs are short paths (`/v/<id>/<page>`, `/d/<id>`, `/p/<id>/<page>.png`, `/h/<id>/<page>.png`, `/t/<id>/<page>.jpg`) with no query string; the id maps to the file through a small registry in the temp directory. `/x/<id>/<page>?q=`, `/l/<id>/<page>` and `/search/<id>?q=` are API endpoints, not navigation URLs. Combined with the eager start on the same port, a link from an earlier conversation opens again after DSH restarts.
+- Viewer URLs are short paths (`/v/<id>/<page>`, `/d/<id>`, `/p/<id>/<page>.png`, `/h/<id>/<page>.png`, `/t/<id>/<page>.jpg`) with no query string; the id maps to the file through a small registry in the temp directory. `/x/<id>/<page>?q=`, `/l/<id>/<page>`, `/search/<id>?q=` and `/o/<id>` are API endpoints, not navigation URLs. Combined with the eager start on the same port, a link from an earlier conversation opens again after DSH restarts.
 - Nothing is uploaded.
 
 ## Configuration
