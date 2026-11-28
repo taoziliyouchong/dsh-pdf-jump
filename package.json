@@ -1,18 +1,21 @@
 {
   "name": "dsh-pdf-jump",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "在 DSH 侧栏里看本地 PDF：跳到任意一页，整本连着看。",
   "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
     "./native": "./native.js",
+    "./client": "./lib/client.js",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
     "native.js",
     "lib",
+    "src",
+    "scripts",
     "assets",
     "cordis.patch.yml",
     "README.md",
@@ -28,6 +31,10 @@
     "pdfjs-dist": "*"
   },
   "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": []
+    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
@@ -42,7 +49,12 @@
     "manual"
   ],
   "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "check:client": "node scripts/build-client.mjs --check",
     "smoke": "node scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.1"
   },
   "author": "taoziliyouchong",
   "license": "MIT",

@@ -4,7 +4,7 @@
 
 Read local PDFs **inside the DSH sidebar**. One install ships two independent tools:
 
-- **`pdf-view` (default)** — renders pages locally for **jumping to a page number**, **whole-document browsing**, **Ctrl+F full-text search**, **text selection/copy** and **Ctrl+wheel zoom**. The whole-document view fills the list with thumbnails first, swaps each page to full size when it scrolls into view, and has a page box at the top. Works anywhere, even without the native preview.
+- **`pdf-view` (default)** — renders pages locally for **jumping to a page number**, **whole-document browsing**, **Ctrl+F full-text search**, **text selection/copy**, **quoting a selection into the prompt box**, **Ctrl+wheel zoom** and **middle-button drag panning**. The whole-document view fills the list with thumbnails first, swaps each page to full size when it scrolls into view, and has a page box at the top. Works anywhere, even without the native preview.
 - **`pdf-open`** — opens the PDF with **DSH's native PDF preview** (client-side rendering, no image generation, no local server, selectable text). Used when you explicitly ask for the native preview, the fastest path, or no images. It calls `sidebar_open` itself; when the current session has no `sidebar_open` (the third-party sidebar plugin that provides it is not installed, or its "model opens the sidebar" switch is off), it falls back to the `pdf-view` renderer and returns a clickable link (`opened=false`).
 
 Page numbers follow **PDF page order** (1 = first page of the file). The plugin deliberately does not infer the number printed in a footer: manuals often mix whole-book numbering with `chapter-page` numbering.
@@ -29,15 +29,52 @@ Append `?q=` to a viewer URL to search on open: `/v/<id>/12?q=alarm`.
 
 ## Selecting and copying text
 
-Pages are rendered as images, but the viewer lays a transparent text layer over each page: drag over the text and a **Copy** button appears next to the selection; click it, press **Ctrl+C**, or right-click the page and pick from the in-page menu (Copy / Copy page text / Select all). `Ctrl+A` selects the text of the current page (in the whole-document view, the pages already loaded). The selection follows the printed text; it is recalculated when the window or sidebar is resized.
+Pages are rendered as images, but the viewer lays a transparent text layer over each page: drag over the text and **Quote** and **Copy** appear next to the selection; click Copy, press **Ctrl+C**, or right-click the page and pick from the in-page menu (Quote selection to prompt box / Quote page text to prompt box / Copy / Copy page text / Select all). `Ctrl+A` selects the text of the current page (in the whole-document view, the pages already loaded). The selection follows the printed text; it is recalculated when the window or sidebar is resized.
 
 The text layer only serves selection: page rendering and sharpness are unchanged. Scanned pages have no text layer and cannot be selected. The whole-document view supports the same selection, and dragging does not navigate away.
 
+## Quote into the prompt box
+
+- Select text in the viewer and click **Quote**, or use the right-click menu (Quote selection to prompt box / Quote page text to prompt box): the text lands in the current session's prompt box as one quote block labelled with the file name and page number; expand it to read the original.
+- What the model receives is the text itself, preceded by one line of provenance (file name, page number, clickable link to the file), so it does not have to find the page again.
+- The quote goes to the session that owns the document preview tab where the PDF was opened.
+- When the viewer is open outside DSH (for example as a plain browser tab on the local address), the Quote button is still there but reports that it is not connected to a prompt box.
+
 ## Zoom (Ctrl+wheel)
 
-- Hold **Ctrl** and scroll the wheel to zoom (trackpad pinch works too), anchored at the pointer; the toolbar **− 100% +** works as well.
+- Hold **Ctrl** and scroll the wheel to zoom (trackpad pinch works too), anchored at the pointer; click the percentage chip on the right side of the toolbar to go back to 100%, zoom in / out live in the **⋯** menu.
 - Shortcuts: `Ctrl+=` zoom in, `Ctrl+-` zoom out, `Ctrl+0` back to 100% (fit width).
 - 100% means fit-to-sidebar width; past that the page scrolls horizontally. Works in both the single-page and whole-document views, keeps the zoom across page turns, and search highlights and selected text scale with the page.
+- The zoom anchor follows the pointer (the viewport centre for the menu and shortcuts): the same point stays put while zooming, so the page does not creep sideways step by step.
+
+## Toolbar
+
+- One row for the common controls: previous page, page box (type and press Enter), next page, search, outline (only when the PDF has bookmarks), whole-document / single-page toggle, current zoom, and **⋯**.
+- **⋯** holds zoom and theme: zoom in, zoom out, reset zoom, switch light / dark.
+- When the sidebar narrows, the file name shortens first and the `/ total` label is dropped below 400 px, so the controls stay on one row.
+
+## Loading and zoom cost
+
+- The text layer is laid down after the first screen: the page image appears first and the transparent text layer follows, so selection is ready a beat later but the page is readable immediately.
+- The text layer keeps the layout it was built with; zooming and sidebar resizing only change one scale on the whole layer, so nothing is re-laid out or re-shaped, and hundreds of text fragments are not touched one by one.
+- Fragment widths are measured in one pass and written in a second pass, so building a layer costs a single layout.
+- Continuous zoom (Ctrl+wheel, trackpad pinch) is previewed as a transform: the compositor scales the page that is already drawn, with no re-layout and no re-raster; only after 140 ms without new wheel events is the page width committed, once. The menu zoom and shortcuts use the same preview pipeline, so rapid clicks collapse into one commit.
+- Sidebar resizing works the same way: preview while dragging, commit the new width 150 ms after the last resize, then put the point that was at the centre of the viewport back at the centre — the page you are reading stays the page you are reading.
+- In the whole-document view every page reserves its full height from the page aspect ratio, so pages whose thumbnail has not arrived yet are still full white pages and never collapse into thin strips when you zoom.
+
+## Pan (hold the wheel button)
+
+- Hold the wheel button (middle mouse) and drag: the view follows the pointer in all directions. Useful when zoomed in, instead of reaching for the scrollbars.
+- The cursor turns into a grab hand while the button is held and a grabbing hand while dragging; releasing stops immediately.
+- The left button still selects text: panning is attached to the wheel button only, so selecting, quoting and copying are unaffected.
+- Works in both the single-page and whole-document views; when the page does not overflow the viewport, dragging simply does nothing and reports no error.
+
+## PDFs opened from the sidebar
+
+- Opening a PDF from the sidebar file tree or the preview tab uses this plugin's viewer by default (the renderer dropdown at the top of the document preview shows **PDF（pdf-jump）**), with quote / copy buttons and Ctrl+wheel zoom.
+- To go back to the native PDF preview, pick the built-in **PDF** renderer in that dropdown.
+- This needs the host document-preview service; hosts without it still get `pdf-view`, `pdf-open` and `/pdf`, they just do not replace the manual preview.
+- If the page is blank, allow `127.0.0.1` (the viewer port) in the sidebar's local-address allowlist, or switch back to the built-in PDF renderer.
 
 ## Outline (PDF bookmarks)
 
@@ -65,7 +102,7 @@ After the restart a `/pdf` command is registered as well: `/pdf manual 300` retu
 
 Requirements: DSH with the host `tools` and `systemPrompt` services (both are part of the normal base composition), Node 22.19+ or 24+.
 
-Requires DSH >= 0.2.1-alpha.1 (lower bound inferred from the services and slots the plugin uses, all present in alpha.1); verified on 0.2.1-alpha.3 and 0.2.2-rc.1, later versions untested.
+Requires DSH >= 0.2.1-alpha.1 (lower bound inferred from the services and slots the plugin uses, all present in alpha.1); verified on 0.2.1-alpha.3, 0.2.2-rc.1 and 0.2.2-rc.5, later versions untested.
 
 ## Use
 
@@ -76,9 +113,11 @@ Requires DSH >= 0.2.1-alpha.1 (lower bound inferred from the services and slots 
 | Jump to a page inside the whole-document view | Page box at the top, or a `#p40` URL |
 | Find a word in a manual | Ctrl+F in the viewer (single page and whole-document view) |
 | Copy text from a page | Drag over the text, click the floating **Copy** button, or use Ctrl+C / the right-click menu |
+| Quote PDF content into the prompt box | Click the floating **Quote** button, or the right-click menu (Quote selection / Quote page text) |
 | Jump by chapter | Toolbar **Outline** → click a chapter (PDF bookmarks) |
 | Switch light / dark | The sun / moon button at the far right of the toolbar |
-| Zoom the page | Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0, or the toolbar **− 100% +** |
+| Zoom the page | Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0, or the **⋯** menu |
+| Move around while zoomed in | Hold the wheel button (middle mouse) and drag |
 | Skip model judgement and open directly | `/pdf <file or fragment> [page]` |
 | Extract text / metadata | install the `dsh-pdf` plugin and use its `pdf_info` / `pdf_extract_text` |
 
@@ -93,6 +132,7 @@ Both tools accept an absolute/relative path or a file-name fragment; relative pa
 - Full-text search: the first search extracts the text of every page in a one-shot child process (`lib/text-child.mjs`) and caches the index; the host scans that index and streams hits page by page (NDJSON). Highlights come from the current page's text layout (`/x/<id>/<page>?q=`) and are positioned as percentages of the page size, independent of the render scale. The same layout feeds the transparent text layer (`/l/<id>/<page>`) used for selection and copying.
 - Whole-document view fills the list with 0.8× JPEG thumbnails first (tens of milliseconds per page) and swaps each page to a 1.5× PNG as it scrolls into view (about a third of the 2× byte size). Every page carries an anchor (`#p40`); the page box at the top scrolls to the requested page.
 - Outline: the PDF bookmarks are read once in the render child and cached per file (re-read only when the file changes), flattened to title / level / page number. A PDF without bookmarks returns an empty list and the viewer hides the entry.
+- Replacing the document preview is done by the browser half (`src/entry.jsx`): it registers a PDF renderer with `priority: 'extension'` whose body is an iframe pointing at the host's same-origin entry `/dsh-pdf-jump/view?path=…`; the host answers with a 302 to the local viewer page, so the client never hard-codes the port. The viewer and DSH are different origins, so a quote is posted from the viewer with `postMessage` and inserted into the prompt box by the client half.
 - The `/pdf` command always goes through `pdf-view` (single-page mode), starting at page 1 when no page is given; call `pdf-open` directly (or ask for the native preview) when you want the native viewer.
 - Viewer URLs are short paths (`/v/<id>/<page>`, `/d/<id>`, `/p/<id>/<page>.png`, `/h/<id>/<page>.png`, `/t/<id>/<page>.jpg`) with no query string; the id maps to the file through a small registry in the temp directory. `/x/<id>/<page>?q=`, `/l/<id>/<page>`, `/search/<id>?q=` and `/o/<id>` are API endpoints, not navigation URLs. Combined with the eager start on the same port, a link from an earlier conversation opens again after DSH restarts.
 - Nothing is uploaded.

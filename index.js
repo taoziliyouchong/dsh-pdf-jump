@@ -26,6 +26,8 @@ const GUIDANCE = [
   '- 硬规则：凡是跟 PDF 有关的答复——打开、翻页、读手册某章、按页查内容、提取文字、比对字体——第一步调 pdf-view 打开相关页，并把页链接给用户。只贴文字、只渲染图片、只给摘录，都算没做完。',
   '- 默认用 pdf-view（单页跳转模式）：带页码打开，页面带「上一页/下一页/跳页码/整本浏览」。用户只说「打开/看一眼某本 PDF」「打开第 N 页」也一律用它。',
   '- 用户要在手册里找某个词：pdf-view 打开的页面里按 Ctrl+F（或点工具栏「搜索」）就能全篇搜，命中列页码与上下文、回车跳下一处；不用再拿 pdf_info / pdf_extract_text 逐页翻。只让页面上搜不到时，才回落到提取文字的工具。',
+  '- 放大后按住滚轮（中键）拖动就能平移画面，上下左右都跟手；左键仍然是选字。用户说「拖不动 / 移不了视野」时，先确认他按的是不是滚轮键。',
+  '- 用户在查看页里选一段正文，会浮出「引用」与「复制」：点「引用」把这段文字连同文件名、页码放进提示词输入框（输入框里是一条引用块，发出后你在消息里直接看到这段内容与出处）；右键菜单同样有「引用选中到输入框」「引用本页文字到输入框」。用户说「我引用了这一段」时，指的就是这件事，内容会在他的下一条消息里。',
   '- 还不知道页码时：先用 dsh-pdf 的 pdf_info / pdf_extract_text（或 doc-probe-search）定位页码，再立刻用 pdf-view 跳到该页。',
   '- 用户说「放到对应的页」「给我看第 N 页」时：必须给 pdf-view 的页链接，不许用图片或摘录替代。',
   '- pdf-open 只在明确要求「原生预览、不生成图片、最快」时才用，不作为默认。',
@@ -78,6 +80,26 @@ async function sessionCwd(ctx, exec) {
   return process.cwd()
 }
 
+/**
+ * 当前会话 id：查看页把它带在地址里，客户端半边据此把「引用」送回这个会话的输入框。
+ * 取不到就不带，页面照常能看，只是引用会回落到文档页自己的会话。
+ * @param {object} agent 工具 / 命令拿到的 Agent
+ * @returns {string} 会话 id，或空串
+ */
+function agentSessionId(agent) {
+  try {
+    const id = agent?.session?.id
+    return typeof id === 'string' ? id : ''
+  } catch {
+    return ''
+  }
+}
+
+/** 把会话 id 拼成查看页的查询串（没有就空串）。 */
+function sessionQuery(sessionId) {
+  return sessionId ? `?session=${encodeURIComponent(sessionId)}` : ''
+}
+
 export function apply(ctx, config = {}) {
   const viewer = createViewer({
     port: config.port,
@@ -101,6 +123,65 @@ export function apply(ctx, config = {}) {
   // 旧对话里的 /v、/d 链接可以直接重新打开；端口被占用时工具调用会再试。
   viewer.start().catch(() => {})
 
+  // 侧栏文档预览里的 PDF 由客户端半边换成 iframe；iframe 用这个同源入口
+  // 拿到本地查看页地址（127.0.0.1 的端口只有宿主知道，客户端不能硬编码）。
+  // webServer 不是每个宿主都有：拿不到就跳过，工具本身照常可用。
+  let previewRouteDispose = null
+  const registerPreviewRoute = () => {
+    try {
+      const webServer = ctx.get?.('webServer')
+      if (!webServer || typeof webServer.register !== 'function') return false
+      previewRouteDispose = webServer.register({
+        kind: 'prefix',
+        path: '/dsh-pdf-jump',
+        handler: async (req, res) => {
+          const url = new URL(req.url ?? '/', 'http://dsh.internal')
+          if (url.pathname !== '/dsh-pdf-jump/view') {
+            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+            res.end('not found')
+            return
+          }
+          try {
+            const target = String(url.searchParams.get('path') || '')
+            const pdf = resolvePdf(target, process.cwd(), extraRoots)
+            const port = await ensureViewer()
+            const total = await viewer.pageCount(pdf).catch(() => 0)
+            const requested = Math.max(1, Math.round(Number(url.searchParams.get('page')) || 1))
+            const page = total > 0 ? Math.min(total, requested) : requested
+            const id = registerFile(pdf)
+            const session = String(url.searchParams.get('session') || '').trim()
+            res.writeHead(302, {
+              Location: `http://127.0.0.1:${port}/v/${id}/${page}${sessionQuery(session)}`,
+              'Cache-Control': 'no-store',
+            })
+            res.end()
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+            res.end(message)
+          }
+        },
+      })
+      return true
+    } catch (error) {
+      console.warn(`[dsh-pdf-jump] 未注册侧栏预览入口：${error.message}`)
+      return true
+    }
+  }
+  if (!registerPreviewRoute()) {
+    let tries = 0
+    const timer = setInterval(() => {
+      tries += 1
+      if (registerPreviewRoute() || tries > 600) clearInterval(timer)
+    }, 500)
+    ctx.effect?.(() => () => {
+      clearInterval(timer)
+      if (previewRouteDispose) previewRouteDispose()
+    })
+  } else {
+    ctx.effect?.(() => () => { if (previewRouteDispose) previewRouteDispose() })
+  }
+
   const hasTool = (name) => {
     try {
       return typeof ctx.tools.get === 'function' && ctx.tools.get(name) !== undefined
@@ -115,7 +196,7 @@ export function apply(ctx, config = {}) {
         name: 'pdf-view',
         description:
           '在侧栏里看本地 PDF（默认入口）：单页跳转模式，页面带「上一页/下一页/跳页码/整本浏览」，'
-          + '页面里按 Ctrl+F 可全篇搜索（命中列页码与上下文、回车跳下一处，整本浏览页同样支持）；正文可拖选，选中后浮现「复制」按钮、右键菜单有复制/全选；Ctrl+滚轮可缩放。'
+          + '页面里按 Ctrl+F 可全篇搜索（命中列页码与上下文、回车跳下一处，整本浏览页同样支持）；正文可拖选，选中后浮出「引用」「复制」（引用＝把这段文字连文件名、页码放进提示词输入框），右键菜单有引用选中／引用本页文字／复制／全选；按住滚轮（中键）拖动可平移画面；Ctrl+滚轮可缩放。'
           + '打开某本 PDF、翻到第 N 页、整本浏览都用它。pdf-open 只在明确要原生预览时用；要提取文字或元数据用 dsh-pdf 插件（需另装）的 pdf_info / pdf_extract_text。'
           + '本地服务把该页渲染成图，返回带「上一页/下一页/跳页码/整本浏览」的侧栏网页地址。'
           + 'file 给 PDF 路径或文件名片段（相对路径按会话工作目录解析），page 给 PDF 页序（从 1 开始，不从页脚推断印刷页码）。'
@@ -134,7 +215,7 @@ export function apply(ctx, config = {}) {
           const id = registerFile(pdf)
           // 工具一返回就在后台把这一页和附近几页渲进缓存，用户点开时直接取图。
           if (config.prefetch !== false) viewer.prefetch(pdf, page)
-          const url = `http://127.0.0.1:${port}/v/${id}/${page}`
+          const url = `http://127.0.0.1:${port}/v/${id}/${page}${sessionQuery(agentSessionId(exec?.agent))}`
           return { ok: true, url, file: pdf, page }
         },
       })
@@ -160,7 +241,7 @@ export function apply(ctx, config = {}) {
         name: 'pdf',
         description: '在侧栏打开 PDF（参数：<路径或文件名片段> [页码]）；默认走 pdf-view 单页跳转模式，页码省略时从第 1 页起',
         input: { hint: '<PDF 路径或文件名片段> [页码]' },
-        handler: async ({ rawInput }) => {
+        handler: async ({ rawInput, agent }) => {
           try {
             const raw = String(rawInput ?? '').trim()
             if (!raw) return { kind: 'error', text: '用法：/pdf <PDF 路径或文件名片段> [页码]' }
@@ -173,7 +254,7 @@ export function apply(ctx, config = {}) {
             const page = total > 0 ? Math.min(total, requested) : requested
             const id = registerFile(pdf)
             if (config.prefetch !== false) viewer.prefetch(pdf, page)
-            return { kind: 'success', text: `[📄 ${basename(pdf)} · 第 ${page} 页](<http://127.0.0.1:${port}/v/${id}/${page}>)` }
+            return { kind: 'success', text: `[📄 ${basename(pdf)} · 第 ${page} 页](<http://127.0.0.1:${port}/v/${id}/${page}${sessionQuery(agentSessionId(agent))}>)` }
           } catch (error) {
             return { kind: 'error', text: (error instanceof Error ? error.message : String(error)) + '\n\n' + FEEDBACK_HINT }
           }
