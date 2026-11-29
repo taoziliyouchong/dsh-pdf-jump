@@ -8,7 +8,7 @@
 import { basename, resolve } from 'node:path'
 
 import { resolvePdf } from './lib/resolve.mjs'
-import { createViewer, registerFile } from './lib/server.mjs'
+import { createViewer, registerFile, drainQuotes } from './lib/server.mjs'
 
 /** Cordis 插件名。 */
 export const name = 'dsh-pdf-jump'
@@ -136,6 +136,13 @@ export function apply(ctx, config = {}) {
         path: '/dsh-pdf-jump',
         handler: async (req, res) => {
           const url = new URL(req.url ?? '/', 'http://dsh.internal')
+          // 独立标签里的查看页投递的引用：客户端轮询这里取走再插进输入框。
+          if (url.pathname === '/dsh-pdf-jump/pending') {
+            const session = String(url.searchParams.get('session') || '').trim()
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+            res.end(JSON.stringify({ items: drainQuotes(session) }))
+            return
+          }
           if (url.pathname !== '/dsh-pdf-jump/view') {
             res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
             res.end('not found')
@@ -145,13 +152,12 @@ export function apply(ctx, config = {}) {
             const target = String(url.searchParams.get('path') || '')
             const pdf = resolvePdf(target, process.cwd(), extraRoots)
             const port = await ensureViewer()
-            const total = await viewer.pageCount(pdf).catch(() => 0)
             const requested = Math.max(1, Math.round(Number(url.searchParams.get('page')) || 1))
-            const page = total > 0 ? Math.min(total, requested) : requested
             const id = registerFile(pdf)
             const session = String(url.searchParams.get('session') || '').trim()
+            // 不在这里等页数：先把外壳和页图给出去，页数由页面自己补（/n/<id>）。
             res.writeHead(302, {
-              Location: `http://127.0.0.1:${port}/v/${id}/${page}${sessionQuery(session)}`,
+              Location: `http://127.0.0.1:${port}/v/${id}/${requested}?fast=1${session ? `&session=${encodeURIComponent(session)}` : ''}`,
               'Cache-Control': 'no-store',
             })
             res.end()

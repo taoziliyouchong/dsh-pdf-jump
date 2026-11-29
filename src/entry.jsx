@@ -65,44 +65,95 @@ function quoteText(data, text) {
   return `[${title}](<${file}>)\n\n${text}`
 }
 
+/** 页面上所有引用块（`data-composer-quote`）：插入前后各记一份，用来认出新插入的那一个。 */
+function quoteChips() {
+  return Array.from(document.querySelectorAll('[data-composer-quote]'))
+}
+
+/**
+ * 把光标放到刚插入的引用块后面——接着打字就接在引用之后，不用再点一下。
+ * 编辑器没有「设置光标」的接口，只能按 DOM 定位：引用块后面的空格之后就是续写位置。
+ */
+function placeCaretAfterQuote(before) {
+  const fresh = quoteChips().find((element) => !before.includes(element))
+  if (!fresh) return
+  const editor = fresh.closest('[contenteditable="true"]')
+  if (!editor) return
+  try { editor.focus({ preventScroll: true }) } catch { /* 老浏览器没有参数 */ }
+  const range = document.createRange()
+  const next = fresh.nextSibling
+  if (next && next.nodeType === 3 && next.textContent && next.textContent.length > 0) {
+    range.setStart(next, Math.min(1, next.textContent.length))
+  } else {
+    range.setStartAfter(fresh)
+  }
+  range.collapse(true)
+  const selection = window.getSelection()
+  if (!selection) return
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+/** 插一次引用：成功回空串，失败回一句原因（查看页据此说清是哪种没接上）。 */
+function insertVia(input, body, summary) {
+  if (!input || typeof input.insertQuote !== 'function') return 'no-input'
+  const before = quoteChips()
+  try {
+    if (input.insertQuote(body, summary)) {
+      try { input.focus?.() } catch { /* 焦点抢不到不影响内容已插入 */ }
+      // 插完再摆光标：插入前不动光标，插入后落在引用块后面。
+      setTimeout(() => placeCaretAfterQuote(before), 0)
+      return ''
+    }
+    // 输入框只在这一轮生成结束、且不是命令态时才收引用。
+    return 'insert-false'
+  } catch (error) {
+    return 'error:' + (error && error.message ? error.message : String(error))
+  }
+}
+
 /** 文档正文这条路：座位直接给了本会话的输入动作。 */
 function viaActions(inputActions, body, summary) {
-  if (!inputActions || typeof inputActions.insertQuote !== 'function') return false
-  try {
-    if (!inputActions.insertQuote(body, summary)) return false
-    try { inputActions.focus?.() } catch { /* 焦点抢不到不影响内容已插入 */ }
-    return true
-  } catch {
-    return false
-  }
+  return insertVia(inputActions, body, summary)
 }
 
 /** 浏览器标签这条路：按查看页地址里带的会话 id 找那个会话的输入框。 */
 function viaSession(sessionId, body, summary) {
-  if (!sessionId || !rootContext) return false
+  if (!rootContext) return 'no-service'
+  const sessions = typeof rootContext.get === 'function' ? rootContext.get('sessions') : undefined
+  if (!sessions || typeof sessions.scope !== 'function') return 'no-service'
+  if (!sessionId) return 'no-session'
   try {
-    const sessions = rootContext.get?.('sessions')
-    const scope = sessions && typeof sessions.scope === 'function' ? sessions.scope(sessionId) : undefined
-    const conversation = scope && typeof scope.get === 'function' ? scope.get('conversation') : undefined
+    const scope = sessions.scope(sessionId)
+    if (!scope) return 'no-session'
+    const conversation = typeof scope.get === 'function' ? scope.get('conversation') : undefined
     const resolver = conversation && conversation.input
-    if (!resolver || typeof resolver.for !== 'function') return false
-    const input = resolver.for(scope)
-    if (!input || typeof input.insertQuote !== 'function') return false
-    if (!input.insertQuote(body, summary)) return false
-    try { input.focus?.() } catch { /* 焦点抢不到不影响内容已插入 */ }
-    return true
-  } catch {
-    return false
+    if (!resolver || typeof resolver.for !== 'function') return 'no-input'
+    return insertVia(resolver.for(scope), body, summary)
+  } catch (error) {
+    return 'error:' + (error && error.message ? error.message : String(error))
   }
 }
 
-/** 一条引用：先走本会话的输入动作，再退回会话服务。 */
-function deliver(mount, data, text) {
+/** 一条引用：先走本会话的输入动作，再退回会话服务；两条都过不去就把原因带回去。 */
+function deliverOnce(mount, data, text) {
   const summary = quoteSummary(data, text)
   const body = quoteText(data, text)
-  if (mount && viaActions(mount.actions(), body, summary)) return true
+  const fromActions = viaActions(mount && mount.actions(), body, summary)
+  if (fromActions === '') return ''
   const sessionId = (mount && mount.sessionId()) || (typeof data.session === 'string' ? data.session : '')
-  return viaSession(sessionId, body, summary)
+  const fromSession = viaSession(sessionId, body, summary)
+  if (fromSession === '') return ''
+  // 「输入框这会儿不收」比「没有输入框」更可操作，优先报前者。
+  if (fromActions === 'insert-false' || fromSession === 'insert-false') return 'insert-false'
+  return fromActions !== 'no-input' ? fromActions : fromSession
+}
+
+/** 回执：查看页只有收到它才说「引用了」，否则提示没接上及原因。 */
+function replyQuote(source, ok, reason) {
+  try {
+    source?.postMessage({ source: HOST_SOURCE, kind: 'quote-ack', ok, reason: reason ?? '' }, '*')
+  } catch { /* 页面已经关了 */ }
 }
 
 /** 查看页 -> 输入框；无论成没成都回一条回执，查看页据此提示。 */
@@ -111,10 +162,51 @@ function onMessage(event) {
   const data = event.data
   if (!data || data.source !== VIEWER_SOURCE || data.kind !== 'quote') return
   if (typeof data.text !== 'string' || data.text.trim() === '') return
-  const ok = deliver(mountFor(event.source), data, data.text)
-  try {
-    event.source?.postMessage({ source: HOST_SOURCE, kind: 'quote-ack', ok }, '*')
-  } catch { /* 页面已经关了 */ }
+  const mount = mountFor(event.source)
+  const reason = deliverOnce(mount, data, data.text)
+  if (reason === '') {
+    replyQuote(event.source, true)
+    return
+  }
+  // 输入框在生成/命令态时暂时拒收：稍等再试一次，省得用户以为引用坏了。
+  if (reason === 'insert-false') {
+    setTimeout(() => {
+      const again = deliverOnce(mount, data, data.text)
+      replyQuote(event.source, again === '', again)
+    }, 400)
+    return
+  }
+  replyQuote(event.source, false, reason)
+}
+
+/** 服务端排队箱里的引用：独立标签（Electron webview）里 postMessage 到不了，只能轮询取。 */
+const pendingQuotes = []
+
+function drainHostQuotes() {
+  if (typeof fetch !== 'function') return
+  fetch('/dsh-pdf-jump/pending', { cache: 'no-store' })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      const items = data && Array.isArray(data.items) ? data.items : []
+      for (const item of items) {
+        if (!item || typeof item.text !== 'string' || !item.text.trim()) continue
+        pendingQuotes.push({ item, tries: 0 })
+      }
+      flushPendingQuotes()
+    })
+    .catch(() => { /* 网络不好就下次再取 */ })
+}
+
+function flushPendingQuotes() {
+  for (let index = pendingQuotes.length - 1; index >= 0; index -= 1) {
+    const entry = pendingQuotes[index]
+    const reason = deliverOnce(null, entry.item, entry.item.text)
+    if (reason === '') { pendingQuotes.splice(index, 1); continue }
+    // 输入框忙、会话服务还没起来：留着下次再试，别把用户的引用吞掉。
+    const retryable = reason === 'insert-false' || reason === 'no-service'
+    if (retryable && entry.tries < 8) { entry.tries += 1; continue }
+    pendingQuotes.splice(index, 1)
+  }
 }
 
 /**
@@ -129,7 +221,27 @@ function installBridge(ctx) {
   }
   const listener = (event) => onMessage(event)
   window.addEventListener('message', listener)
-  window.__dshPdfJumpBridge = { dispose: () => window.removeEventListener('message', listener) }
+  // 独立标签里的引用走排队箱，要靠轮询取；热替换时不叠加定时器。
+  let timer
+  if (typeof window !== 'undefined') {
+    if (window.__dshPdfJumpPoll) clearInterval(window.__dshPdfJumpPoll)
+    drainHostQuotes()
+    timer = setInterval(drainHostQuotes, 250)
+    window.__dshPdfJumpPoll = timer
+  }
+  window.__dshPdfJumpBridge = {
+    dispose: () => {
+      window.removeEventListener('message', listener)
+      if (typeof timer !== 'undefined') clearInterval(timer)
+    },
+  }
+}
+
+/** 从文件资源地址里取会话 id：`dsh-resource://file/session/<sessionId>/<path>`。 */
+function sessionIdFromAddress(address) {
+  const match = /^dsh-resource:\/\/file\/session\/([^/]+)\//u.exec(String(address ?? ''))
+  if (!match) return ''
+  try { return decodeURIComponent(match[1]) } catch { return match[1] }
 }
 
 /**
@@ -139,7 +251,10 @@ function installBridge(ctx) {
 function PdfJumpBody(props) {
   const meta = props.useResource(props.resourceAddress)
   const absolutePath = meta && meta.value ? meta.value.absolutePath : undefined
-  const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
+  // 座位不一定给 sessionId；资源地址里带着（dsh-resource://file/session/<id>/<path>），从那儿补。
+  const sessionId = typeof props.sessionId === 'string' && props.sessionId
+    ? props.sessionId
+    : sessionIdFromAddress(props.resourceAddress)
   const frameRef = useRef(null)
   // 座位给的 sessionId / inputActions 每轮渲染都可能换新对象，用 ref 留给监听器读最新的。
   const latest = useRef({ sessionId, inputActions: props.inputActions })
@@ -188,7 +303,7 @@ const DEFINITION = {
   wrap: false,
 }
 
-/** 需要的客户端服务：只声明座位；documentPreviews 用 ctx.get 探测，旧版本可降级。 */
+/** 需要的客户端服务：只声明座位；documentPreviews 与 sessions 都用 ctx.get 探测，缺了就降级。 */
 export const inject = ['slots']
 
 /**
