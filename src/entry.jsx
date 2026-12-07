@@ -10,6 +10,7 @@
  * 查看页与 DSH 不同源，所以选中文字点「引用」时由查看页 postMessage 过来，
  * 这里插进输入框（原生 quote 语义）：文档正文用座位给的 inputActions，
  * pdf-view 打开的浏览器标签则按地址里带的会话 id 找那个会话的输入框。
+ * 页内「问答」完全在查看页里完成，不经过这个客户端半边。
  *
  * 没有 `documentPreviews` 服务的旧版本：只保留宿主工具，不做替换。
  */
@@ -179,7 +180,7 @@ function onMessage(event) {
   replyQuote(event.source, false, reason)
 }
 
-/** 服务端排队箱里的引用：独立标签（Electron webview）里 postMessage 到不了，只能轮询取。 */
+/** 服务端排队箱：独立标签（Electron webview）里 postMessage 到不了，引用只能靠轮询取。 */
 const pendingQuotes = []
 
 function drainHostQuotes() {

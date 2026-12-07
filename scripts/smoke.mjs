@@ -41,7 +41,7 @@ try {
   })
   const total = Number(/<span class="total">\/\s*(\d+)/.exec(html)?.[1] ?? 0)
   if (!total) fail('/v 里没有页数')
-  for (const needle of ['findInput', 'createFinder', 'pdfhl-layer', '/search/', 'pdftext-layer', '/l/', 'pdfsel-bar', 'pdfmenu', 'moreBtn', 'zoomReset', 'viewBtn']) {
+  for (const needle of ['findInput', 'createFinder', 'pdfhl-layer', '/search/', 'pdftext-layer', '/l/', 'pdfsel-bar', 'pdfmenu', 'pdfask', 'pdfask-log', 'pdfask-send', 'submitAsk', '/ask', 'zoomIn', 'zoomReset']) {
     if (!html.includes(needle)) fail(`/v 缺少搜索/文字层/缩放相关片段：${needle}`)
   }
 
@@ -95,7 +95,7 @@ try {
   const anchors = (docHtml.match(/id="p\d+"/g) || []).length
   if (anchors !== total) fail(`/d 页锚点 ${anchors} 与总页数 ${total} 不一致`)
   if (!docHtml.includes('findList')) fail('/d 缺少搜索列表容器')
-  for (const needle of ['pdftext-layer', 'textLayerIn', 'pdfsel-bar', 'pdfmenu', 'moreBtn', 'zoomReset', 'viewBtn']) {
+  for (const needle of ['pdftext-layer', 'textLayerIn', 'pdfsel-bar', 'pdfmenu', 'pdfask', 'pdfask-log', 'pdfask-send', 'submitAsk', '/ask', 'zoomIn', 'zoomReset']) {
     if (!docHtml.includes(needle)) fail(`/d 缺少文字层/缩放片段：${needle}`)
   }
 
@@ -182,7 +182,7 @@ try {
   if (/<a class="page"/.test(docHtml)) fail('/d 页面仍是整块链接')
   if (docHtml.includes('title="单独看这一页"')) fail('/d 页面上还留着「单页」按钮')
   if (!/<span class="pn">第 \d+ 页<\/span>/.test(docHtml)) fail('/d 页码标记缺失')
-  if (!docHtml.includes('id="viewBtn"')) fail('/d 顶栏缺少单页模式入口')
+  if (!docHtml.includes('id="viewBtn"') || !docHtml.includes('单页模式')) fail('/d 顶栏缺少单页模式入口')
 
   console.log('')
   console.log(`viewer ok   http://127.0.0.1:${port}`)

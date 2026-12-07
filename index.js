@@ -27,7 +27,7 @@ const GUIDANCE = [
   '- 默认用 pdf-view（单页跳转模式）：带页码打开，页面带「上一页/下一页/跳页码/整本浏览」。用户只说「打开/看一眼某本 PDF」「打开第 N 页」也一律用它。',
   '- 用户要在手册里找某个词：pdf-view 打开的页面里按 Ctrl+F（或点工具栏「搜索」）就能全篇搜，命中列页码与上下文、回车跳下一处；不用再拿 pdf_info / pdf_extract_text 逐页翻。只让页面上搜不到时，才回落到提取文字的工具。',
   '- 放大后按住滚轮（中键）拖动就能平移画面，上下左右都跟手；左键仍然是选字。用户说「拖不动 / 移不了视野」时，先确认他按的是不是滚轮键。',
-  '- 用户在查看页里选一段正文，会浮出「引用」与「复制」：点「引用」把这段文字连同文件名、页码放进提示词输入框（输入框里是一条引用块，发出后你在消息里直接看到这段内容与出处）；右键菜单同样有「引用选中到输入框」「引用本页文字到输入框」。用户说「我引用了这一段」时，指的就是这件事，内容会在他的下一条消息里。',
+  '- 用户在查看页里选一段正文，会浮出「引用」「复制」「问答」：点「引用」把这段文字连同文件名、页码放进提示词输入框（输入框里是一条引用块，发出后你在消息里直接看到这段内容与出处）；点「问答」在 PDF 页面右下角弹出一个页内面板，输入问题回车（留空＝解释这段内容），答案直接流在面板里，可以继续追问；不建会话、不进主对话、不跳窗口。右键菜单同样有「引用选中到输入框」「问答选中内容」「引用本页文字到输入框」。用户说「我引用了这一段」「我在旁边问答了」时，分别指这两件事。',
   '- 还不知道页码时：先用 dsh-pdf 的 pdf_info / pdf_extract_text（或 doc-probe-search）定位页码，再立刻用 pdf-view 跳到该页。',
   '- 用户说「放到对应的页」「给我看第 N 页」时：必须给 pdf-view 的页链接，不许用图片或摘录替代。',
   '- pdf-open 只在明确要求「原生预览、不生成图片、最快」时才用，不作为默认。',
@@ -100,6 +100,130 @@ function sessionQuery(sessionId) {
   return sessionId ? `?session=${encodeURIComponent(sessionId)}` : ''
 }
 
+/** 页内问答的系统提示：依据选中文字与随附文档内容回答，不知道就说不知道。 */
+const ASK_SYSTEM = '你在帮用户读 PDF。用户会给出选中的文字，可能还附上整本文档或与问题相关的页（带页码标记）。优先依据这些内容回答，能标出依据页码就标；内容里没有的信息就说不知道，不编造。回答简洁、直接、可操作，默认用中文。'
+
+/** 把过长的文本截断，避免一次问答把整页塞满上下文。 */
+function clip(value, max) {
+  const text = String(value ?? '')
+  return text.length > max ? text.slice(0, max) + '\n…（已截断）' : text
+}
+
+/**
+ * 页内问答的模型消息：出处 + 文档内容（整本或相关页）+ 选中原文 +（可选）之前的问答 + 这次的问题。
+ * 追问不建会话，历史直接铺在用户消息里，一次请求就够。
+ * @param {{ text: string, question: string, page: number, file: string, name: string, context?: string, contextMode?: string, contextPages?: number, contextTotal?: number, history?: Array<{q: string, a: string}> }} payload
+ * @returns {Array<{role: 'user', content: Array<{type: 'text', text: string}>}>}
+ */
+export function buildAskMessages(payload) {
+  const page = Math.max(0, Math.round(Number(payload.page) || 0))
+  const name = typeof payload.name === 'string' && payload.name ? payload.name : 'PDF'
+  const file = typeof payload.file === 'string' ? payload.file : ''
+  const where = page > 0 ? `第 ${page} 页` : ''
+  const source = file ? `📄 ${name}${where ? ' · ' + where : ''}（${file}）` : `📄 ${name}${where ? ' · ' + where : ''}`
+  const history = Array.isArray(payload.history) ? payload.history.slice(-6) : []
+  const turns = history
+    .filter(item => item && typeof item.q === 'string' && typeof item.a === 'string')
+    .map(item => `问：${clip(item.q, 2000)}\n答：${clip(item.a, 4000)}`)
+  const question = (typeof payload.question === 'string' && payload.question.trim()) || '解释这段内容'
+  const context = typeof payload.context === 'string' ? payload.context : ''
+  const total = Math.max(0, Math.round(Number(payload.contextTotal) || 0))
+  const pages = Math.max(0, Math.round(Number(payload.contextPages) || 0))
+  const parts = [`出处：${source}`]
+  if (context) {
+    const label = payload.contextMode === 'excerpt'
+      ? `文档内容（全书 ${total || pages} 页；这里按相关度给了 ${pages} 页）：`
+      : `文档内容（全书 ${total || pages} 页）：`
+    parts.push(label + '\n' + clip(context, 140000))
+  }
+  parts.push(`选中的内容：\n${clip(payload.text, 20000)}`)
+  if (turns.length) parts.push(`之前的问答：\n${turns.join('\n\n')}`)
+  parts.push(`用户的问题：${question}`)
+  return [{ role: 'user', content: [{ type: 'text', text: parts.join('\n\n') }] }]
+}
+
+/**
+ * 页内问答：直接调当前会话用的模型，按增量吐文本。
+ * 不建会话、不落盘；模型取当前会话的，取不到用默认模型。
+ * @param {object} ctx - 宿主插件上下文。
+ * @param {object} payload - 选中原文、问题与追问历史。
+ * @param {AbortSignal} [signal] - 客户端关闭面板时取消。
+ * @returns {AsyncGenerator<{type: 'delta', text: string} | {type: 'done'} | {type: 'error', message: string}>}
+ */
+export async function* streamAsk(ctx, payload, signal) {
+  const text = typeof payload.text === 'string' ? payload.text.trim() : ''
+  if (!text) {
+    yield { type: 'error', message: '没有选中文字' }
+    return
+  }
+  const agent = payload.sessionId ? ctx.get?.('agents')?.get?.(payload.sessionId) : undefined
+  let provider = agent?.options?.provider
+  let model = agent?.options?.model
+  let reasoningEffort = agent?.options?.reasoningEffort
+  if (!provider || !model) {
+    const selection = ctx.get?.('agentDefaultModel')?.currentSelection?.()
+    provider = provider || selection?.provider
+    model = model || selection?.model
+    reasoningEffort = reasoningEffort || selection?.reasoningEffort
+  }
+  if (!provider || !model) {
+    yield { type: 'error', message: '没有可用模型：先在设置里选一个模型，再点「问答」' }
+    return
+  }
+  const llm = ctx.get?.('llm')
+  if (!llm || typeof llm.stream !== 'function') {
+    yield { type: 'error', message: 'LLM 服务没起来：重启 DSH 再试' }
+    return
+  }
+  try {
+    const stream = llm.stream({
+      provider,
+      model,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      system: ASK_SYSTEM,
+      messages: buildAskMessages(payload),
+      ...(signal ? { signal } : {}),
+    })
+    for await (const chunk of stream) {
+      if (!chunk) continue
+      if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text) {
+        yield { type: 'delta', text: chunk.text }
+      } else if (chunk.type === 'finish') {
+        const reason = chunk.reason
+        if (reason && (reason.kind === 'error' || reason.kind === 'aborted')) {
+          if (signal?.aborted) return
+          const message = reason.failure?.message || (reason.kind === 'aborted' ? '问答被中断了' : '模型调用失败')
+          yield { type: 'error', message: '问答没成功：' + message }
+          return
+        }
+        yield { type: 'done' }
+        return
+      }
+    }
+    yield { type: 'done' }
+  } catch (error) {
+    if (signal?.aborted) return
+    yield { type: 'error', message: '问答没成功：' + (error && error.message ? error.message : String(error)) }
+  }
+}
+
+/**
+ * 把「哪一页、哪种模式」拼成查看页地址：侧栏文档预览重开会话时按这个恢复。
+ * @param {{port: number, id: string, page: number, mode: string, session: string, restore?: boolean}} target
+ * @returns {string} 302 的目标地址
+ */
+export function viewerLocation({ port, id, page, mode, session, restore }) {
+  const requested = Math.max(1, Math.round(Number(page) || 1))
+  const query = []
+  if (session) query.push('session=' + encodeURIComponent(session))
+  if (restore) query.push('restore=1')
+  const qs = query.length ? '?' + query.join('&') : ''
+  if (mode === 'book') {
+    return `http://127.0.0.1:${port}/d/${id}${qs}#p${requested}`
+  }
+  return `http://127.0.0.1:${port}/v/${id}/${requested}?fast=1${query.length ? '&' + query.join('&') : ''}`
+}
+
 export function apply(ctx, config = {}) {
   const viewer = createViewer({
     port: config.port,
@@ -107,6 +231,8 @@ export function apply(ctx, config = {}) {
     idleMinutes: config.idleMinutes,
     prefetch: config.prefetch,
     prefetchWindow: config.prefetchWindow,
+    // 查看页点「问答」时由这里直接调模型，把增量流回页面；不建会话。
+    askStream: (payload, signal) => streamAsk(ctx, payload, signal),
   })
   const extraRoots = Array.isArray(config.roots) ? config.roots.map(String) : []
 
@@ -153,11 +279,12 @@ export function apply(ctx, config = {}) {
             const pdf = resolvePdf(target, process.cwd(), extraRoots)
             const port = await ensureViewer()
             const requested = Math.max(1, Math.round(Number(url.searchParams.get('page')) || 1))
+            const mode = url.searchParams.get('mode') === 'book' ? 'book' : 'single'
             const id = registerFile(pdf)
             const session = String(url.searchParams.get('session') || '').trim()
             // 不在这里等页数：先把外壳和页图给出去，页数由页面自己补（/n/<id>）。
             res.writeHead(302, {
-              Location: `http://127.0.0.1:${port}/v/${id}/${requested}?fast=1${session ? `&session=${encodeURIComponent(session)}` : ''}`,
+              Location: viewerLocation({ port, id, page: requested, mode, session, restore: true }),
               'Cache-Control': 'no-store',
             })
             res.end()
@@ -202,7 +329,7 @@ export function apply(ctx, config = {}) {
         name: 'pdf-view',
         description:
           '在侧栏里看本地 PDF（默认入口）：单页跳转模式，页面带「上一页/下一页/跳页码/整本浏览」，'
-          + '页面里按 Ctrl+F 可全篇搜索（命中列页码与上下文、回车跳下一处，整本浏览页同样支持）；正文可拖选，选中后浮出「引用」「复制」（引用＝把这段文字连文件名、页码放进提示词输入框），右键菜单有引用选中／引用本页文字／复制／全选；按住滚轮（中键）拖动可平移画面；Ctrl+滚轮可缩放。'
+          + '页面里按 Ctrl+F 可全篇搜索（命中列页码与上下文、回车跳下一处，整本浏览页同样支持）；正文可拖选，选中后浮出「引用」「复制」「问答」（引用＝把这段文字连文件名、页码放进提示词输入框；问答＝在页面右下角弹面板直接问这段内容，不建会话），右键菜单有引用选中／问答选中内容／引用本页文字／复制／全选；按住滚轮（中键）拖动可平移画面；Ctrl+滚轮可缩放。'
           + '打开某本 PDF、翻到第 N 页、整本浏览都用它。pdf-open 只在明确要原生预览时用；要提取文字或元数据用 dsh-pdf 插件（需另装）的 pdf_info / pdf_extract_text。'
           + '本地服务把该页渲染成图，返回带「上一页/下一页/跳页码/整本浏览」的侧栏网页地址。'
           + 'file 给 PDF 路径或文件名片段（相对路径按会话工作目录解析），page 给 PDF 页序（从 1 开始，不从页脚推断印刷页码）。'

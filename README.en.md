@@ -4,7 +4,7 @@
 
 Read local PDFs **inside the DSH sidebar**. One install ships two independent tools:
 
-- **`pdf-view` (default)** — renders pages locally for **jumping to a page number**, **whole-document browsing**, **Ctrl+F full-text search**, **text selection/copy**, **quoting a selection into the prompt box**, **Ctrl+wheel zoom** and **middle-button drag panning**. The whole-document view fills the list with thumbnails first, swaps each page to full size when it scrolls into view, and has a page box at the top. Works anywhere, even without the native preview.
+- **`pdf-view` (default)** — renders pages locally for **jumping to a page number**, **whole-document browsing**, **Ctrl+F full-text search**, **text selection/copy**, **quoting a selection into the prompt box**, **asking about the selection in an in-page panel (whole manual in context, follow-ups kept)**, **Ctrl+wheel zoom** and **middle-button drag panning**. The whole-document view fills the list with thumbnails first, swaps each page to full size when it scrolls into view, and has a page box at the top. Works anywhere, even without the native preview.
 - **`pdf-open`** — opens the PDF with **DSH's native PDF preview** (client-side rendering, no image generation, no local server, selectable text). Used when you explicitly ask for the native preview, the fastest path, or no images. It calls `sidebar_open` itself; when the current session has no `sidebar_open` (the third-party sidebar plugin that provides it is not installed, or its "model opens the sidebar" switch is off), it falls back to the `pdf-view` renderer and returns a clickable link (`opened=false`).
 
 Page numbers follow **PDF page order** (1 = first page of the file). The plugin deliberately does not infer the number printed in a footer: manuals often mix whole-book numbering with `chapter-page` numbering.
@@ -29,7 +29,7 @@ Append `?q=` to a viewer URL to search on open: `/v/<id>/12?q=alarm`.
 
 ## Selecting and copying text
 
-Pages are rendered as images, but the viewer lays a transparent text layer over each page: drag over the text and **Quote** and **Copy** appear next to the selection; click Copy, press **Ctrl+C**, or right-click the page and pick from the in-page menu (Quote selection to prompt box / Quote page text to prompt box / Copy / Copy page text / Select all). `Ctrl+A` selects the text of the current page (in the whole-document view, the pages already loaded). The selection follows the printed text; it is recalculated when the window or sidebar is resized.
+Pages are rendered as images, but the viewer lays a transparent text layer over each page: drag over the text and **Quote**, **Copy** and **Ask** appear next to the selection; click Copy, press **Ctrl+C**, or right-click the page and pick from the in-page menu (Quote selection to prompt box / Quote page text to prompt box / Ask about selection / Copy / Copy page text / Select all). `Ctrl+A` selects the text of the current page (in the whole-document view, the pages already loaded). The selection follows the printed text; it is recalculated when the window or sidebar is resized.
 
 The text layer only serves selection: page rendering and sharpness are unchanged. Scanned pages have no text layer and cannot be selected. The whole-document view supports the same selection, and dragging does not navigate away.
 
@@ -40,6 +40,21 @@ The text layer only serves selection: page rendering and sharpness are unchanged
 - The quote goes to the session that owns the preview, whether the PDF sits in the document preview tab or in a tab the session opened on its own.
 - After insertion the caret sits right after the quote block, so typing continues after it.
 - When the viewer is open outside DSH (for example as a plain browser tab on the local address), the Quote button is still there but reports that it is not connected to a prompt box.
+
+## Ask about the selection in-page
+
+Select text, then click **Ask** on the floating bar (or **Ask about selection** in the right-click menu): a panel opens in the bottom-right corner of the page. Type a question and press Enter; send an empty question to have the selection explained. Answers stream into the panel and you can keep asking.
+
+- Each question brings the whole document text (with page markers): the full text when it fits within about 80k characters; otherwise pages are picked by relevance to your question, and the panel shows whether the whole document or an excerpt was attached. Scanned pages have no text layer, so answers rely on the selection only and the panel says so.
+- Only the document text, the selection, page number, file name and the question go to the model. It uses the model selected in the current session and falls back to the default model; an empty selection is not sent, and a missing model is reported in the panel.
+- Reopening the panel replays earlier turns so you can keep going; reloading the page starts fresh.
+- No session is created: nothing enters the main conversation or the session list, and closing the panel stops the stream.
+
+## Returning to the last position
+
+The viewer remembers the last page and mode (single page / whole document) per file. Switch to another session and come back, or reopen the sidebar document preview, and it returns to that page and mode; tabs opened from a session restore from the same state.
+
+The state lives in the viewer service process (up to 100 files); after a DSH restart it starts fresh — it is not persisted across restarts.
 
 ## Zoom (Ctrl+wheel)
 
@@ -115,6 +130,7 @@ Requires DSH >= 0.2.1-alpha.1 (lower bound inferred from the services and slots 
 | Find a word in a manual | Ctrl+F in the viewer (single page and whole-document view) |
 | Copy text from a page | Drag over the text, click the floating **Copy** button, or use Ctrl+C / the right-click menu |
 | Quote PDF content into the prompt box | Click the floating **Quote** button, or the right-click menu (Quote selection / Quote page text) |
+| Ask about the selected text | Click the floating **Ask** button, or **Ask about selection** in the right-click menu |
 | Jump by chapter | Toolbar **Outline** → click a chapter (PDF bookmarks) |
 | Switch light / dark | The sun / moon button at the far right of the toolbar |
 | Zoom the page | Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0, or the **⋯** menu |
@@ -135,6 +151,8 @@ Both tools accept an absolute/relative path or a file-name fragment; relative pa
 - Outline: the PDF bookmarks are read once in the render child and cached per file (re-read only when the file changes), flattened to title / level / page number. A PDF without bookmarks returns an empty list and the viewer hides the entry.
 - Replacing the document preview is done by the browser half (`src/entry.jsx`): it registers a PDF renderer with `priority: 'extension'` whose body is an iframe pointing at the host's same-origin entry `/dsh-pdf-jump/view?path=…`; the host answers with a 302 to the local viewer page, so the client never hard-codes the port.
 - A quote reaches the prompt box through two channels: in the document preview the viewer is an iframe and posts to the client half directly; in a sidebar tab the page runs inside an Electron `<webview>`, which cannot reach the host window, so the viewer drops the quote into its own queue (`/q`) and the client pulls it every 250 ms from the same-origin `/dsh-pdf-jump/pending` route before inserting it into the owning session; each quote is drained once.
+- In-page ask: the viewer POSTs the selected text, the question and the file id to `/ask`; the host pulls the document text from the existing full-text index (the whole book when it fits within ~80k characters, otherwise the pages most relevant to the question) and hands it to the current session's model, streaming the answer as NDJSON. The panel first shows whether the whole book or an excerpt was attached. No session is created and nothing is written to disk.
+- View state: the viewer POSTs page and mode to `/state`, kept per file in the viewer service (up to 100 entries); the document-preview entry adds `restore=1` to the 302 target and the viewer reads the last position back.
 - Opening a PDF from the sidebar does not wait for the page count: the entry answers with a 302 straight away and the shell plus page image render first; the page count is filled in by the viewer itself (`/n/<id>`) and updates the page field and upper bound once it arrives.
 - The `/pdf` command always goes through `pdf-view` (single-page mode), starting at page 1 when no page is given; call `pdf-open` directly (or ask for the native preview) when you want the native viewer.
 - Viewer URLs are short paths (`/v/<id>/<page>`, `/d/<id>`, `/p/<id>/<page>.png`, `/h/<id>/<page>.png`, `/t/<id>/<page>.jpg`) with no query string; the id maps to the file through a small registry in the temp directory. `/x/<id>/<page>?q=`, `/l/<id>/<page>`, `/search/<id>?q=` and `/o/<id>` are API endpoints, not navigation URLs. Combined with the eager start on the same port, a link from an earlier conversation opens again after DSH restarts.
