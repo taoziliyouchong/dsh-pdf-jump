@@ -98,7 +98,7 @@ The **Outline** button in the toolbar opens a left drawer listing the PDF's own 
 
 ## Theme (light / dark)
 
-The rightmost toolbar button switches between light and dark; the icon shows the current theme (moon = dark, sun = light). Dark is the default. The choice is remembered and applies to both views the next time you open a PDF. Page images are not inverted — only the interface colours change: toolbar, page background, outline and search panels, and the toast.
+The rightmost toolbar button switches between light and dark; the icon shows the current theme (moon = dark, sun = light). Dark is the default. The choice is remembered — it is stored in the DSH data directory (`$DSH_HOME/pdf-jump/theme.json`), so it survives viewer port changes and DSH restarts — and applies to both views the next time you open a PDF. This is the plugin's only user setting. Page images are not inverted — only the interface colours change: toolbar, page background, outline and search panels, and the toast.
 
 ## Install
 
@@ -153,6 +153,7 @@ Both tools accept an absolute/relative path or a file-name fragment; relative pa
 - A quote reaches the prompt box through two channels: in the document preview the viewer is an iframe and posts to the client half directly; in a sidebar tab the page runs inside an Electron `<webview>`, which cannot reach the host window, so the viewer drops the quote into its own queue (`/q`) and the client pulls it every 250 ms from the same-origin `/dsh-pdf-jump/pending` route before inserting it into the owning session; each quote is drained once.
 - In-page ask: the viewer POSTs the selected text, the question and the file id to `/ask`; the host pulls the document text from the existing full-text index (the whole book when it fits within ~80k characters, otherwise the pages most relevant to the question) and hands it to the current session's model, streaming the answer as NDJSON. The panel first shows whether the whole book or an excerpt was attached. No session is created and nothing is written to disk.
 - View state: the viewer POSTs page and mode to `/state`, kept per file in the viewer service (up to 100 entries); the document-preview entry adds `restore=1` to the 302 target and the viewer reads the last position back.
+- Theme: the viewer's light/dark switch POSTs `/theme`; the host writes `$DSH_HOME/pdf-jump/theme.json` and inlines it into each page on render. It does not rely on browser storage, so the choice survives port changes and restarts. This is the plugin's only user setting.
 - Opening a PDF from the sidebar does not wait for the page count: the entry answers with a 302 straight away and the shell plus page image render first; the page count is filled in by the viewer itself (`/n/<id>`) and updates the page field and upper bound once it arrives.
 - The `/pdf` command always goes through `pdf-view` (single-page mode), starting at page 1 when no page is given; call `pdf-open` directly (or ask for the native preview) when you want the native viewer.
 - Viewer URLs are short paths (`/v/<id>/<page>`, `/d/<id>`, `/p/<id>/<page>.png`, `/h/<id>/<page>.png`, `/t/<id>/<page>.jpg`) with no query string; the id maps to the file through a small registry in the temp directory. `/x/<id>/<page>?q=`, `/l/<id>/<page>`, `/search/<id>?q=` and `/o/<id>` are API endpoints, not navigation URLs. Combined with the eager start on the same port, a link from an earlier conversation opens again after DSH restarts.
@@ -161,6 +162,8 @@ Both tools accept an absolute/relative path or a file-name fragment; relative pa
 ## Configuration
 
 Optional, in the profile patch row (affects `pdf-view` only):
+
+The plugin has no settings page; the only user setting in the UI is the theme (light / dark). The fields below are profile options you may adjust; none of them is required.
 
 
 | Field | Default | Meaning |

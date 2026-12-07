@@ -60,6 +60,32 @@ try {
     await viewer.stop()
   }
 
+  // 7. 外观：写进文件、换端口仍读得到
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const themeFile = path.join(os.tmpdir(), 'dsh-pdf-jump-theme-test-' + process.pid + '.json')
+  const viewer2 = createViewer({ port: 8795, prefetch: false, idleMinutes: 1, themePath: themeFile })
+  try {
+    const port = await viewer2.start()
+    const before = await (await fetch(`http://127.0.0.1:${port}/theme`)).json()
+    assert(before.theme === 'dark', '默认外观不是夜间：' + JSON.stringify(before))
+    const post = await fetch(`http://127.0.0.1:${port}/theme`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ theme: 'light' }),
+    })
+    assert(post.status === 200, '外观写入没返回 200')
+    const saved = await (await fetch(`http://127.0.0.1:${port}/theme`)).json()
+    assert(saved.theme === 'light', '写进去的外观没读回来：' + JSON.stringify(saved))
+    const disk = JSON.parse(fs.readFileSync(themeFile, 'utf8'))
+    assert(disk.theme === 'light', '外观没落到文件')
+    fs.rmSync(themeFile, { force: true })
+    console.log('ok 7  外观：写进文件、读得回来')
+  } finally {
+    await viewer2.stop()
+  }
+
   console.log('')
   console.log('view-restore tests ok')
 } catch (error) {
