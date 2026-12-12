@@ -1,7 +1,7 @@
 {
   "name": "dsh-pdf-jump",
-  "version": "0.2.4",
-  "description": "在 DSH 侧栏里看本地 PDF：按页码跳、整本浏览、全文搜索、选中引用；选中文字还能在页内问答，回答基于整本手册，可以接着追问。",
+  "version": "0.2.5",
+  "description": "在 DSH 侧栏里看本地 PDF：按页码跳、整本浏览、全文搜索、选中引用；选中文字还能在页内问答，回答基于整本手册，可以接着追问；模型也能直接搜全书、按页取原文。",
   "type": "module",
   "main": "index.js",
   "exports": {

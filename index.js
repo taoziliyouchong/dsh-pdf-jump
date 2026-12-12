@@ -8,7 +8,9 @@
 import { basename, resolve } from 'node:path'
 
 import { resolvePdf } from './lib/resolve.mjs'
-import { createViewer, registerFile, drainQuotes } from './lib/server.mjs'
+import { createViewer, registerFile, drainQuotes, rememberViewState } from './lib/server.mjs'
+import { documentInfo } from './lib/pdf.mjs'
+import { documentMap, parsePageSpec, readPages, searchPdf } from './lib/text-tools.mjs'
 
 /** Cordis 插件名。 */
 export const name = 'dsh-pdf-jump'
@@ -22,16 +24,17 @@ export const inject = ['tools', 'systemPrompt', 'commands']
  * 这段公告把「什么时候用 / 什么时候不用」说清楚，保证模型选得对。
  */
 const GUIDANCE = [
-  '本机装了 dsh-pdf-jump（在侧栏里看 PDF，两个独立入口）：',
-  '- 硬规则：凡是跟 PDF 有关的答复——打开、翻页、读手册某章、按页查内容、提取文字、比对字体——第一步调 pdf-view 打开相关页，并把页链接给用户。只贴文字、只渲染图片、只给摘录，都算没做完。',
+  '本机装了 dsh-pdf-jump（在侧栏里看 PDF；另有一个 pdf-text 工具查正文）：',
+  '- 硬规则：凡是跟 PDF 有关的答复——打开、翻页、读手册某章、按页查内容、提取文字、比对字体——先把页码定位准（查内容用 pdf-text），再调 pdf-view 打开相关页，并把页链接给用户。只贴文字、只渲染图片、只给摘录，都算没做完。',
   '- 默认用 pdf-view（单页跳转模式）：带页码打开，页面带「上一页/下一页/跳页码/整本浏览」。用户只说「打开/看一眼某本 PDF」「打开第 N 页」也一律用它。',
-  '- 用户要在手册里找某个词：pdf-view 打开的页面里按 Ctrl+F（或点工具栏「搜索」）就能全篇搜，命中列页码与上下文、回车跳下一处；不用再拿 pdf_info / pdf_extract_text 逐页翻。只让页面上搜不到时，才回落到提取文字的工具。',
+  '- 用户要在手册里自己找某个词：pdf-view 打开的页面里按 Ctrl+F（或点工具栏「搜索」）就能全篇搜，命中列页码与上下文、回车跳下一处；这条是用户自己的入口，照常保留，不用让模型代搜。',
+  '- 你自己查内容：调 pdf-text（一次调用返回命中页＋上下文；读某几页用它的 pages 参数），拿页码再用 pdf-view 跳到该页；dsh-pdf 的 pdf_extract_text 只留给要坐标或 pdf-text 取不到字的时候。',
   '- 放大后按住滚轮（中键）拖动就能平移画面，上下左右都跟手；左键仍然是选字。用户说「拖不动 / 移不了视野」时，先确认他按的是不是滚轮键。',
   '- 用户在查看页里选一段正文，会浮出「引用」「复制」「问答」：点「引用」把这段文字连同文件名、页码放进提示词输入框（输入框里是一条引用块，发出后你在消息里直接看到这段内容与出处）；点「问答」在 PDF 页面右下角弹出一个页内面板，输入问题回车（留空＝解释这段内容），答案直接流在面板里，可以继续追问；不建会话、不进主对话、不跳窗口。右键菜单同样有「引用选中到输入框」「问答选中内容」「引用本页文字到输入框」。用户说「我引用了这一段」「我在旁边问答了」时，分别指这两件事。',
-  '- 还不知道页码时：先用 dsh-pdf 的 pdf_info / pdf_extract_text（或 doc-probe-search）定位页码，再立刻用 pdf-view 跳到该页。',
+  '- 还不知道页码时：先用 pdf-text 搜关键词拿到页码与上下文，再立刻用 pdf-view 跳到该页；同一份文件的第二次查询走缓存，不再建索引。',
   '- 用户说「放到对应的页」「给我看第 N 页」时：必须给 pdf-view 的页链接，不许用图片或摘录替代。',
   '- pdf-open 只在明确要求「原生预览、不生成图片、最快」时才用，不作为默认。',
-  '- dsh-pdf 的 pdf_info / pdf_extract_text 只用于取页码、取文字、读元数据、比字体；取完仍要给 pdf-view 页链接。',
+  '- 取页码与正文一律先走 pdf-text；dsh-pdf 的 pdf_info 只用于元数据、页面尺寸、字体内嵌，pdf_extract_text 只用于要坐标（withPosition）或 pdf-text 拿不到文字时；取完仍要给 pdf-view 页链接。',
   '- 不要绕过这两个工具自己用 sidebar_open 打开 PDF 文件：那样没有跳页、没有整本浏览。pdf-open 会自己调 sidebar_open 用原生预览打开——本会话没有 sidebar_open（第三方侧栏插件没装、或它的「模型打开侧栏」开关没开）时，它会回落到 pdf-view 的渲染查看器并给一个可点的链接。',
   '- 两个工具都返回本机路径或本地 url：不要把裸路径/裸 url 贴给用户，用「📄 文件名」做链接文字。pdf-view 的 url 要 sidebar_open 打开才落到侧栏；没有 sidebar_open 时直接在回复里给可点的链接。',
   '- 只给了文件名片段、不知道路径时直接传进去：先按会话工作目录找，再按片段搜。',
@@ -47,6 +50,28 @@ const parameters = {
     cwd: { type: 'string', description: '搜索根目录；默认用当前会话的工作目录' },
   },
   required: ['file', 'page'],
+}
+
+/** 会话 → 最近一次 pdf-view 打开的 PDF；客户端轮询后自动落到侧栏。 */
+const openNotices = new Map()
+
+/**
+ * 记一次待自动打开的 PDF。
+ * 同时把这一页写进查看状态：文档预览打开时按文件恢复页码，侧栏就直接落在这里。
+ * @param {string} sessionId - 会话 id。
+ * @param {string} file - PDF 绝对路径。
+ * @param {number} page - 页序。
+ * @returns {void}
+ */
+function rememberOpen(sessionId, file, page) {
+  if (!sessionId || !file) return
+  openNotices.set(sessionId, { file, page, stamp: Date.now() })
+  const target = Math.max(1, Math.round(Number(page) || 1))
+  try {
+    rememberViewState(registerFile(file), 'single', target)
+  } catch {
+    // 写不进状态就只自动打开文件，页码不跟过去。
+  }
 }
 
 const output = {
@@ -269,6 +294,12 @@ export function apply(ctx, config = {}) {
             res.end(JSON.stringify({ items: drainQuotes(session) }))
             return
           }
+          if (url.pathname === '/dsh-pdf-jump/auto-open') {
+            const session = String(url.searchParams.get('session') || '').trim()
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+            res.end(JSON.stringify({ ok: true, item: openNotices.get(session) || null }))
+            return
+          }
           if (url.pathname !== '/dsh-pdf-jump/view') {
             res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
             res.end('not found')
@@ -330,7 +361,7 @@ export function apply(ctx, config = {}) {
         description:
           '在侧栏里看本地 PDF（默认入口）：单页跳转模式，页面带「上一页/下一页/跳页码/整本浏览」，'
           + '页面里按 Ctrl+F 可全篇搜索（命中列页码与上下文、回车跳下一处，整本浏览页同样支持）；正文可拖选，选中后浮出「引用」「复制」「问答」（引用＝把这段文字连文件名、页码放进提示词输入框；问答＝在页面右下角弹面板直接问这段内容，不建会话），右键菜单有引用选中／问答选中内容／引用本页文字／复制／全选；按住滚轮（中键）拖动可平移画面；Ctrl+滚轮可缩放。'
-          + '打开某本 PDF、翻到第 N 页、整本浏览都用它。pdf-open 只在明确要原生预览时用；要提取文字或元数据用 dsh-pdf 插件（需另装）的 pdf_info / pdf_extract_text。'
+          + '打开某本 PDF、翻到第 N 页、整本浏览都用它。pdf-open 只在明确要原生预览时用；要搜内容、找关键词、读某页原文用同插件的 pdf-text（一次调用返回命中页与上下文，读某几页用它的 pages）。'
           + '本地服务把该页渲染成图，返回带「上一页/下一页/跳页码/整本浏览」的侧栏网页地址。'
           + 'file 给 PDF 路径或文件名片段（相对路径按会话工作目录解析），page 给 PDF 页序（从 1 开始，不从页脚推断印刷页码）。'
           + '返回 url：有 sidebar_open 就交给它打开；不要把裸 url 贴给用户。首次调用自动拉起本地服务（只绑 127.0.0.1）。',
@@ -349,11 +380,155 @@ export function apply(ctx, config = {}) {
           // 工具一返回就在后台把这一页和附近几页渲进缓存，用户点开时直接取图。
           if (config.prefetch !== false) viewer.prefetch(pdf, page)
           const url = `http://127.0.0.1:${port}/v/${id}/${page}${sessionQuery(agentSessionId(exec?.agent))}`
+          rememberOpen(agentSessionId(exec?.agent), pdf, page)
           return { ok: true, url, file: pdf, page }
         },
       })
     } catch (err) {
       console.warn(`[dsh-pdf-jump] 未注册 pdf-view：${err.message}`)
+    }
+  }
+
+  if (!hasTool('pdf-text')) {
+    try {
+      ctx.tools.register({
+        name: 'pdf-text',
+        description:
+          '直接读本地 PDF 的文字，不渲染图片：给 query 全书搜索，一次返回命中页与上下文；给 pages 读那几页正文（12 / 12-18 / 1,3,5-7）；都不给返回页数与书签目录。'
+          + '走插件已建好的全文索引与常驻渲染进程，同一文件第二次查询毫秒级，比 pdf_extract_text 全篇提取快。'
+          + '查手册内容、找某个词在哪页、读某页原文时先用它；要坐标、字体或元数据再用 dsh-pdf 的工具。',
+        parameters: {
+          type: 'object',
+          properties: {
+            file: { type: 'string', description: 'PDF 绝对/相对路径，或文件名片段（如 "VFD-EL-W 手册"）' },
+            query: { type: 'string', description: '关键词（忽略空白、不区分大小写）；给了就搜全书' },
+            pages: { type: 'string', description: '页码：12 / 12-18 / 1,3,5-7，一次最多 12 页；给了就取这几页正文' },
+            cwd: { type: 'string', description: '搜索根目录；默认用当前会话的工作目录' },
+          },
+          required: ['file'],
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              ok: { type: 'boolean' },
+              file: { type: 'string' },
+              mode: { type: 'string' },
+              total: { type: 'number' },
+              query: { type: 'string' },
+              hits: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    page: { type: 'number' },
+                    count: { type: 'number' },
+                    before: { type: 'string' },
+                    match: { type: 'string' },
+                    after: { type: 'string' },
+                  },
+                },
+              },
+              matchedPages: { type: 'number' },
+              totalHits: { type: 'number' },
+              truncated: { type: 'boolean' },
+              text: {
+                type: 'array',
+                items: { type: 'object', properties: { page: { type: 'number' }, text: { type: 'string' } } },
+              },
+              outline: {
+                type: 'array',
+                items: { type: 'object', properties: { t: { type: 'string' }, d: { type: 'number' }, p: { type: 'number' } } },
+              },
+              url: { type: 'string' },
+              note: { type: 'string' },
+              error: { type: 'string' },
+            },
+            required: ['ok'],
+          },
+          render: (_args, value) => {
+            if (value.error) return [{ type: 'text', text: 'error: ' + value.error }]
+            const lines = [`📄 ${basename(value.file)} · 共 ${value.total} 页`]
+            if (value.mode === 'search') {
+              lines.push(`「${value.query}」命中 ${value.matchedPages} 页 / ${value.totalHits} 处${value.truncated ? `（只列前 ${value.hits.length} 页）` : ''}`)
+              for (const hit of value.hits || []) {
+                const context = [hit.before, hit.match, hit.after].filter(Boolean).join('')
+                lines.push(`第 ${hit.page} 页（${hit.count} 处）：${context}`)
+              }
+            } else if (value.mode === 'read') {
+              lines.push(`第 ${(value.text || []).map((item) => item.page).join(', ')} 页`)
+              for (const item of value.text || []) {
+                lines.push(`========== 第 ${item.page} 页 ==========\n${item.text || '（这一页没有文字层）'}`)
+              }
+            } else {
+              lines.push(value.outline && value.outline.length ? '目录：' : '（这份 PDF 没有书签目录）')
+              for (const item of value.outline || []) {
+                lines.push(`${'  '.repeat(Math.max(0, item.d || 0))}${item.t} — 第 ${item.p} 页`)
+              }
+            }
+            if (value.note) lines.push(value.note)
+            return [{ type: 'text', text: lines.join('\n') }]
+          },
+        },
+        isConcurrencySafe: () => true,
+        async execute(args, exec) {
+          try {
+            const cwd = args.cwd ? resolve(String(args.cwd)) : await sessionCwd(ctx, exec)
+            const file = resolvePdf(args.file, cwd, extraRoots)
+            const query = typeof args.query === 'string' ? args.query.trim() : ''
+            const pagesSpec = typeof args.pages === 'string' ? args.pages.trim() : ''
+            const { pages: total } = await documentInfo(file)
+            // 结果带一个 pdf-view 页链接：模型拿页码跳页只花一次调用。
+            const link = async (page) => {
+              try {
+                const port = await ensureViewer()
+                return `http://127.0.0.1:${port}/v/${registerFile(file)}/${page}`
+              } catch { return '' }
+            }
+            if (!query && !pagesSpec) {
+              const map = await documentMap(file)
+              const url = await link(1)
+              return { ok: true, file, mode: 'map', total: map.pages, outline: map.outline, ...(url ? { url } : {}) }
+            }
+            if (pagesSpec) {
+              const pages = parsePageSpec(pagesSpec, total)
+              if (pages.length === 0) return { ok: false, error: `页码超出范围：这份 PDF 共 ${total} 页` }
+              const text = await readPages(file, pages)
+              const url = await link(pages[0])
+              const blank = text.every((item) => !item.text.trim())
+              return {
+                ok: true, file, mode: 'read', total, text,
+                ...(url ? { url } : {}),
+                ...(blank ? { note: '这几页没有文字层，可能是扫描件：用 pdf-view 打开看页面图。' } : {}),
+              }
+            }
+            const result = await searchPdf(file, query)
+            if (result.matchedPages === 0) {
+              return {
+                ok: true, file, mode: 'search', total: result.pages, query,
+                hits: [], matchedPages: 0, totalHits: 0, truncated: false,
+                note: '没有命中：换更短的词，或换同义词再搜。',
+              }
+            }
+            const hits = result.hits.map((hit) => ({
+              page: hit.page,
+              count: hit.count,
+              ...(hit.snippet ? { before: hit.snippet.before, match: hit.snippet.match, after: hit.snippet.after } : {}),
+            }))
+            const url = await link(hits[0].page)
+            return {
+              ok: true, file, mode: 'search', total: result.pages, query,
+              hits, matchedPages: result.matchedPages, totalHits: result.totalHits, truncated: result.truncated,
+              ...(url ? { url } : {}),
+            }
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) }
+          }
+        },
+      })
+    } catch (err) {
+      console.warn(`[dsh-pdf-jump] 未注册 pdf-text：${err.message}`)
     }
   }
 
@@ -387,6 +562,7 @@ export function apply(ctx, config = {}) {
             const page = total > 0 ? Math.min(total, requested) : requested
             const id = registerFile(pdf)
             if (config.prefetch !== false) viewer.prefetch(pdf, page)
+            rememberOpen(agentSessionId(agent), pdf, page)
             return { kind: 'success', text: `[📄 ${basename(pdf)} · 第 ${page} 页](<http://127.0.0.1:${port}/v/${id}/${page}${sessionQuery(agentSessionId(agent))}>)` }
           } catch (error) {
             return { kind: 'error', text: (error instanceof Error ? error.message : String(error)) + '\n\n' + FEEDBACK_HINT }

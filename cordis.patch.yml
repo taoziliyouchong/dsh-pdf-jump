@@ -1,5 +1,5 @@
-# dsh-pdf-jump：一个包装两个独立插件行。
-#   dsh-pdf-jump         — pdf-view：本地渲染页面（跳页 / 整本浏览 / 缩略图）
+# dsh-pdf-jump：一个包装两行——看页 + 查正文，另加一个原生预览入口。
+#   dsh-pdf-jump         — pdf-view（本地渲染跳页 / 整本浏览 / 缩略图）+ pdf-text（全书搜索与按页取正文）
 #   dsh-pdf-jump/native  — pdf-open：用 DSH 原生 PDF 预览打开（最快）
 - insert:
     - id: dsh-pdf-jump

@@ -305,7 +305,66 @@ const DEFINITION = {
 }
 
 /** 需要的客户端服务：只声明座位；documentPreviews 与 sessions 都用 ctx.get 探测，缺了就降级。 */
-export const inject = ['slots']
+export const inject = ['slots', 'sidebarRight']
+
+/**
+ * 把绝对路径编成侧栏文件资源地址。
+ * @param {string} path - PDF 绝对路径。
+ * @returns {string} dsh-resource 地址。
+ */
+function fileAddress(path) {
+  const normalized = String(path).replace(/\\/g, '/')
+  const unc = normalized.startsWith('//')
+  const absolute = normalized.replace(/^\/+/, '')
+  const encoded = absolute.split('/').map(segment => encodeURIComponent(segment).replace(/%3A/gi, ':')).join('/')
+  return `dsh-resource://file/absolute/${unc ? '/' : ''}${encoded}`
+}
+
+/**
+ * 第一次用 pdf-view 打开某个 PDF 时，自动把它落到侧栏；同一个 PDF 本会话只开一次。
+ * @param {object} ctx - 客户端根上下文。
+ * @returns {() => void} 停止轮询。
+ */
+function startAutoOpen(ctx) {
+  const right = ctx.sidebarRight
+  if (!right || typeof right.openResource !== 'function' || typeof right.mounted?.getSnapshot !== 'function') {
+    return () => {}
+  }
+  const opened = new Set()
+  let timer
+  const tick = async () => {
+    let sessionId
+    try {
+      sessionId = right.mounted.getSnapshot()
+    } catch (_unavailable) {
+      return
+    }
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    try {
+      const res = await fetch('/dsh-pdf-jump/auto-open?session=' + encodeURIComponent(sessionId), { cache: 'no-store' })
+      if (!res.ok) return
+      const data = await res.json().catch(() => null)
+      const item = data && data.item
+      if (!item || typeof item.file !== 'string' || item.file === '') return
+      const key = `dsh-pdf-jump:auto:${sessionId}:${item.file}`
+      if (opened.has(key)) return
+      try {
+        if (window.sessionStorage.getItem(key) === '1') return
+      } catch (_noStorage) {
+        /* 没存储就只在本次页面生命周期里记住 */
+      }
+      right.openResource(fileAddress(item.file))
+      try { window.sessionStorage.setItem(key, '1') } catch (_noStorage) { /* 忽略 */ }
+      opened.add(key)
+      if (ctx.layout && typeof ctx.layout.openRightbar === 'function') ctx.layout.openRightbar(true, false)
+    } catch (_notReady) {
+      /* 路由或侧栏还没就绪：下一轮再试 */
+    }
+  }
+  tick()
+  timer = setInterval(tick, 1200)
+  return () => clearInterval(timer)
+}
 
 /**
  * 注册正文座位、扩展名实现，以及查看页到输入框的消息桥。
@@ -344,5 +403,12 @@ export function apply(ctx) {
     } catch (error) {
       // 定时器清理不掉也只是多一个轮询；注册成功后就停。
     }
+  }
+
+  try {
+    if (typeof ctx.effect === 'function') ctx.effect(() => startAutoOpen(ctx))
+    else startAutoOpen(ctx)
+  } catch (error) {
+    // 没有侧栏服务时只保留原有预览，不影响打开入口。
   }
 }
