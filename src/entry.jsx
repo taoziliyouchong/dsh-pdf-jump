@@ -252,6 +252,8 @@ function sessionIdFromAddress(address) {
 function PdfJumpBody(props) {
   const meta = props.useResource(props.resourceAddress)
   const absolutePath = meta && meta.value ? meta.value.absolutePath : undefined
+  const sourceVersion = meta && meta.value ? meta.value.version : undefined
+  const revision = props.content && props.content.kind === 'renderer' ? props.content.revision : undefined
   // 座位不一定给 sessionId；资源地址里带着（dsh-resource://file/session/<id>/<path>），从那儿补。
   const sessionId = typeof props.sessionId === 'string' && props.sessionId
     ? props.sessionId
@@ -260,6 +262,15 @@ function PdfJumpBody(props) {
   // 座位给的 sessionId / inputActions 每轮渲染都可能换新对象，用 ref 留给监听器读最新的。
   const latest = useRef({ sessionId, inputActions: props.inputActions })
   latest.current = { sessionId, inputActions: props.inputActions }
+
+  // loading:'renderer' 由正文自己结束加载：元数据给出绝对路径后就交给 iframe，
+  // 宿主直接按路径读 PDF，不经过 DSH 共享文件读取器的单页 32 MB 上限。
+  useEffect(() => {
+    const content = props.content
+    if (!content || content.kind !== 'renderer') return
+    if (absolutePath) content.loaded(sourceVersion)
+    else if (meta && meta.status === 'error') content.failed()
+  }, [revision, absolutePath, sourceVersion, meta && meta.status])
 
   useEffect(() => {
     if (!absolutePath) return undefined
@@ -300,7 +311,9 @@ const DEFINITION = {
   binaryExtensions: ['pdf'],
   priority: 'extension',
   title: () => 'PDF（pdf-jump）',
-  loading: 'bytes-complete',
+  // 共享读取器的 bytes-complete 会整份读取 PDF，超过单页 32 MB 上限时预览直接失败；
+  // renderer 模式先挂载正文，由插件的本地查看服务按页读取和渲染。
+  loading: 'renderer',
   wrap: false,
 }
 

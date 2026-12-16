@@ -2,13 +2,24 @@
 
 [中文](README.md) | **English**
 
-Read local PDFs **inside the DSH sidebar**. One install ships three tools across two plugin rows:
+Read PDFs **inside the DSH sidebar** — local files or public http(s) PDF links. One install ships three tools across two plugin rows:
 
-- **`pdf-view` (default)** — renders pages locally for **jumping to a page number**, **whole-document browsing**, **Ctrl+F full-text search**, **text selection/copy**, **quoting a selection into the prompt box**, **asking about the selection in an in-page panel (whole manual in context, follow-ups kept)**, **Ctrl+wheel zoom** and **middle-button drag panning**. The whole-document view fills the list with thumbnails first, swaps each page to full size when it scrolls into view, and has a page box at the top. Works anywhere, even without the native preview. When the model opens a PDF with this tool, that page is dropped into the sidebar automatically.
-- **`pdf-text`** — lets the model read the text directly: `query` searches the whole book (one call returns the hit pages with context), `pages` returns the text of a few pages (`12` / `12-18` / `1,3,5-7`, up to 12 at a time), and calling it with neither returns the page count and the bookmark outline. It reuses the viewer's full-text index and persistent render process, so a second query on the same file takes milliseconds.
+- **`pdf-view` (default)** — renders pages locally for **jumping to a page number**, **whole-document browsing**, **Ctrl+F full-text search**, **text selection/copy**, **quoting a selection into the prompt box**, **asking about the selection in an in-page panel (whole manual in context, follow-ups kept)**, **Ctrl+wheel zoom** and **middle-button drag panning**. The whole-document view fills the list with thumbnails first, swaps each page to full size when it scrolls into view, and has a page box at the top. Works anywhere, even without the native preview. When the model opens a PDF with this tool, that page is dropped into the sidebar automatically. `file` also accepts a public http(s) PDF link: the bytes are fetched into memory and parsed there, never saved as a PDF file.
+- **`pdf-text`** — lets the model search and read text without rendering images. `query` searches the whole book (several candidate terms separated by `|` or newlines, `match` selects `any`/`all`; hit pages can be paged through with `offset`/`limit`, and each page gives several snippets, its outline section, the PDF page number and the printed footer page label); `pages` or `section` reads body text (by page or by bookmark section, with any pages omitted by the budget reported together with the continuation parameters, and each page carries a viewer link); with neither it returns the page count and the bookmark outline with both page numbers. It reuses the viewer's full-text index and persistent render process, so a second query on the same file takes milliseconds. Both local files and public http(s) PDF links are accepted.
 - **`pdf-open`** — opens the PDF with **DSH's native PDF preview** (client-side rendering, no image generation, no local server, selectable text). Used when you explicitly ask for the native preview, the fastest path, or no images. It calls `sidebar_open` itself; when the current session has no `sidebar_open` (the third-party sidebar plugin that provides it is not installed, or its "model opens the sidebar" switch is off), it falls back to the `pdf-view` renderer and returns a clickable link (`opened=false`).
 
-Page numbers follow **PDF page order** (1 = first page of the file). The plugin deliberately does not infer the number printed in a footer: manuals often mix whole-book numbering with `chapter-page` numbering.
+Page numbers follow **PDF page order** (1 = first page of the file). Jumping, page boxes and links always use PDF page order; a printed footer page label is shown only as a display label (see the two page numbers below) and never used as a jump parameter.
+
+## pdf-text: searching and reading pages for the model
+
+- **Multiple candidate terms**: separate terms in `query` with `|`, `｜` or newlines. `match: "any"` (default) counts a page when at least one term occurs; `match: "all"` requires every term on the same page. Each term's matched pages and hit count are listed in `termStats`.
+- **Spelling folding**: matching ignores whitespace and letter case and folds full-width/half-width hyphens, underscores, brackets and similar punctuation. `L6N1000`, `L6N-1000`, `l6n_1000` and `（L6N－1000）` share one search form. The viewer's Ctrl+F and in-page search reuse the same normalisation.
+- **Hit page list**: each hit page gives `pdfPage` (PDF page order) and `printedPage` (the printed footer label), `count` and `byTerm` for hit counts, `snippets` for up to `snippetCount` snippets at different positions (default 2, maximum 10; with several hits on one page the terms are polled first, then further positions of the same term), and `section` for the bookmark section containing that page.
+- **Complete paging**: search returns 20 hit pages per batch by default (maximum 200) with `matchedPages`, `totalHits`, `returned`, `offset`, `limit`, `hasMore` and `nextOffset`. Follow `nextOffset` to page through every hit page instead of losing the rest.
+- **Two page numbers**: the index prefers the PDF's own PageLabels as `printedPage`; without them it accepts only a single pure page number on one baseline at the very bottom of the page (such as `65`, `-66-`, `第 65 页`). Several candidates, extra text on the same line or no recognisable number yield `未知` (unknown) — nothing is guessed. Search hits, read pages and outline entries all carry both `pdfPage` and `printedPage`; human-facing link text uses the printed label while the link target stays in PDF page order.
+- **Read by page or by section**: `pages` accepts `12` / `12-18` / `1,3,5-7`; `section` accepts a bookmark number or title (for example `"6.4"` or `"6.4 EtherCAT轴设置"`) and resolves it to a PDF page range; give one or the other. Numbers match hierarchical boundaries (`6.4` does not match `6.4.1`); titles match exact, then prefix, then substring. Several matching sections raise an error listing the candidates instead of guessing.
+- **Transparent read budget**: up to 12 pages per call by default, raised to 50 with `limit`; when a request exceeds it the result returns `returnedPages`, `omittedPages`, `nextPages` and `hasMore`, naming the omitted pages and the `pages` value for the next batch. Each page returns at most 8000 characters of text by default and reports `truncated: true`, `totalChars` and `returnedChars` when cut; pages without a text layer are noted with the official fallback hint.
+- **Per-page direct links**: search hit pages, read pages and outline entries each return a `url` pointing at the PDF page order. When a read or search carries `query`, the link adds `?q=` set to the matched source text on that page (in its original spelling when matching used folding), opening the viewer with search and highlighting.
 
 ![Page viewer](assets/screenshot-page.png)
 
@@ -24,7 +35,7 @@ The pages are rendered images, so the browser's own Ctrl+F cannot see any text i
 
 ![Full-text search](assets/screenshot-search.png)
 
-Matching ignores whitespace and letter case. PDF text is delivered in small fragments (a Chinese manual often splits a sentence into several pieces), so a literal search for a phrase that spans fragments would otherwise miss. The first search builds a whole-document text index (3–8 seconds for a few hundred pages, with a "building index n/N" status); the index is cached on disk, so later searches on the same file take tens of milliseconds. Scanned PDFs have no text layer and cannot be searched.
+Matching ignores whitespace and letter case and folds full-width/half-width hyphens, underscores, brackets and similar punctuation. PDF text is delivered in small fragments (a Chinese manual often splits a sentence into several pieces), so a literal search for a phrase that spans fragments would otherwise miss; `L6N1000` also finds `L6N-1000`. The first search builds a whole-document text index (3–8 seconds for a few hundred pages, with a "building index n/N" status); the index is cached on disk, so later searches on the same file take tens of milliseconds. Scanned PDFs have no text layer and cannot be searched.
 
 Append `?q=` to a viewer URL to search on open: `/v/<id>/12?q=alarm`.
 
@@ -89,6 +100,7 @@ The state lives in the viewer service process (up to 100 files); after a DSH res
 ## PDFs opened from the sidebar
 
 - Opening a PDF from the sidebar file tree or the preview tab uses this plugin's viewer by default (the renderer dropdown at the top of the document preview shows **PDF（pdf-jump）**), with quote / copy buttons and Ctrl+wheel zoom.
+- Large PDFs (for example manuals over 32 MB) also use this plugin's page viewer: the renderer declares `loading: 'renderer'`, and once the body receives the file path it hands it straight to the local viewer service instead of going through DSH's shared reader, so it is not blocked by the "single page content exceeds the 32 MB limit" error.
 - To go back to the native PDF preview, pick the built-in **PDF** renderer in that dropdown.
 - This needs the host document-preview service; hosts without it still get `pdf-view`, `pdf-open` and `/pdf`, they just do not replace the manual preview.
 - If the page is blank, allow `127.0.0.1` (the viewer port) in the sidebar's local-address allowlist, or switch back to the built-in PDF renderer.
@@ -100,6 +112,22 @@ The **Outline** button in the toolbar opens a left drawer listing the PDF's own 
 ## Theme (light / dark)
 
 The rightmost toolbar button switches between light and dark; the icon shows the current theme (moon = dark, sun = light). Dark is the default. The choice is remembered — it is stored in the DSH data directory (`$DSH_HOME/pdf-jump/theme.json`), so it survives viewer port changes and DSH restarts — and applies to both views the next time you open a PDF. This is the plugin's only user setting. Page images are not inverted — only the interface colours change: toolbar, page background, outline and search panels, and the toast.
+
+## Network PDFs (parsed in memory, nothing saved to disk)
+
+- The `file` argument of `pdf-view`, `pdf-text`, `pdf-open` and `/pdf` accepts a public `http(s)` PDF link directly; for network sources `pdf-open` goes straight to the rendered viewer.
+- The plugin fetches the PDF bytes into memory with Node's fetch and hands them to the parser — **the PDF itself is never saved locally**. Page images and the text index still use the plugin's existing temporary cache (derived data, pruned after 7 days).
+- HTTP redirects are followed; the plugin checks the HTTP status and `Content-Type`, then requires a `%PDF-` header, so 404 pages, login pages, HTML landing pages and fake PDFs are rejected.
+- Links that need login, cookies, a CAPTCHA or JavaScript to finally serve the PDF do not work; open those in Edge, save them locally and pass the local path instead.
+- The official `dsh-pdf` tools only accept local files: when a network PDF needs that fallback, save it to disk first and pass the local absolute path to `pdf_info` / `pdf_extract_text` / `pdf_render_page`. Without saving, the plugin handles it in memory and reports the failure honestly.
+- A network PDF is not auto-opened through the sidebar file preview (there is no local file to attach); the viewer link is returned in the reply instead.
+
+## When parsing fails (official tool fallback)
+
+- Normally use `pdf-text` and `pdf-view` first. Only when this plugin errors, a page or the whole book yields no text, or the page reports a render failure that persists after retry, fall back to the official tools.
+- Failed and empty-text results from `pdf-text` carry a fallback note naming the `dsh-pdf` tools and arguments: call `pdf_extract_text` (`path`, `page`, `withPosition`) again; if there is still no text it is probably a scan — use `pdf_render_page` (`path`, `page`, `scale`, `outDir`) for a page image, or `pdf-view` for the rendered page.
+- `pdf_info` reports page count, page size and whether fonts are embedded. The render-failure page of `pdf-view`, failed or blank native previews from `pdf-open`, and error messages from `/pdf` also point to the same official tools.
+- If the official tool succeeds, continue from its result and say in the reply that the official tool was used; if it also fails, say plainly that the file could not be read.
 
 ## Install
 
@@ -126,7 +154,8 @@ Requires DSH >= 0.2.1-alpha.1 (lower bound inferred from the services and slots 
 | You want | Tool |
 | --- | --- |
 | Open a PDF, jump to page N, browse the whole document | `pdf-view` (default; `page` = PDF page number) |
-| Have the model read the text, find where a line is, or read a few pages | `pdf-text` (`query` searches, `pages` reads pages, neither returns the outline) |
+| Have the model find which pages mention something | `pdf-text` with `query`: separate candidate terms with `\|`, choose `any`/`all` with `match`, follow `nextOffset` for more hit pages |
+| Have the model read pages 12–18 | `pdf-text` with `pages` (`12-18`), or `section` to read a bookmark section |
 | Native preview (no images, selectable text) | `pdf-open` |
 | Jump to a page inside the whole-document view | Page box at the top, or a `#p40` URL |
 | Find a word in a manual | Ctrl+F in the viewer (single page and whole-document view) |
@@ -138,20 +167,23 @@ Requires DSH >= 0.2.1-alpha.1 (lower bound inferred from the services and slots 
 | Zoom the page | Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0, or the **⋯** menu |
 | Move around while zoomed in | Hold the wheel button (middle mouse) and drag |
 | Skip model judgement and open directly | `/pdf <file or fragment> [page]` |
+| Read a public PDF from the web without downloading it | Pass the http(s) PDF link to `pdf-view` / `pdf-text` / `pdf-open` (parsed in memory, nothing saved to disk) |
 | Extract text / metadata | `pdf-text` for text; install the `dsh-pdf` plugin for `pdf_info` / `pdf_extract_text` when you need coordinates or fonts |
 
-All three tools accept an absolute/relative path or a file-name fragment; relative paths resolve against the session working directory. Results are one clickable document line: `pdf-open` calls `sidebar_open` for the native preview (or falls back to the viewer link), `pdf-view` points at the local viewer page, and `pdf-text` also returns a link to the first hit page.
+All three tools accept an absolute/relative path, a file-name fragment, or a public http(s) PDF link; relative paths resolve against the session working directory. Results are one clickable document line: `pdf-open` calls `sidebar_open` for the native preview (or falls back to the viewer link), `pdf-view` points at the local viewer page, and `pdf-text` gives every hit page, read page and outline entry its own viewer link.
 
 ## How it works
 
 - `pdf-open` resolves the path and calls `sidebar_open` (when the session has it) for the native preview; without `sidebar_open` it falls back to a `pdf-view` viewer link.
 - `pdf-view` runs a local HTTP server bound to `127.0.0.1`; it tries ports 8731–8750, reuses a server already started by another DSH process, and starts as soon as the plugin loads. It stays up for the whole DSH session (`idleMinutes: 0`), so links from earlier conversations keep working.
 - `pdf-view` renders pages with `pdfjs-dist` and `@napi-rs/canvas` into PNGs cached in the OS temp directory. A call warms the requested page ±2; opening a page warms ±`prefetchWindow` around it, outward one step at a time. Cached pages are served directly without entering the render queue. Page images and thumbnails carry a 1-hour browser cache, so flipping back and forth does not re-download them.
+- Network PDFs (`lib/remote.mjs`): an http(s) link is fetched into memory with Node's fetch and checked by HTTP status, `Content-Type` and the `%PDF-` header; over 200 MB or 45 s timeout fails with a clear error. The render process, text extraction child and raw-file route all consume the same in-memory bytes; only page images and the text index enter the temp cache.
 - Rendering runs in a **persistent child process** (`lib/render-worker.mjs`): each PDF is parsed once and a page takes 0.15–0.3 s. If another plugin in the same host ships a different pdf.js version, the later one rewrites `globalThis.pdfjsWorker` and mixing both in one process fails with "API version … does not match Worker version …"; the child has its own module graph and globals, so they cannot interfere. The child renders pages serially, and the queue is ordered "page the user wants → page in the whole-document view → thumbnail → prefetch". Concurrent requests for the same page are merged into one render, and pending prefetch work is dropped when the user turns the page, so fast flipping does not slow down. The process is replaced after 10 idle minutes or when it exceeds 1.2 GB resident memory; the next request restarts it.
-- Full-text search: the first search extracts the text of every page in a one-shot child process (`lib/text-child.mjs`) and caches the index; the host scans that index and streams hits page by page (NDJSON). Highlights come from the current page's text layout (`/x/<id>/<page>?q=`) and are positioned as percentages of the page size, independent of the render scale. The same layout feeds the transparent text layer (`/l/<id>/<page>`) used for selection and copying. `pdf-text` reads the same index; reading pages goes through the persistent render process's layout call (`lib/text-tools.mjs`).
+- Full-text search: the first search extracts the text of every page in a one-shot child process (`lib/text-child.mjs`) and records each page's printed label and source (PageLabels / footer detection / unknown) in the cached index; the host scans that index and streams hits page by page (NDJSON). Highlights come from the current page's text layout (`/x/<id>/<page>?q=`) and are positioned as percentages of the page size, independent of the render scale. The same layout feeds the transparent text layer (`/l/<id>/<page>`) used for selection and copying. `pdf-text` reads the same index; reading pages goes through the persistent render process's layout call (`lib/text-tools.mjs`).
 - Auto-open in the sidebar: each `pdf-view` call records "which session wants which file at which page" and the client polls the same-origin `/dsh-pdf-jump/auto-open` route every 1.2 s; the browser half then opens that PDF through the sidebar document preview and expands the sidebar, at most once per file per session.
 - Whole-document view fills the list with 0.8× JPEG thumbnails first (tens of milliseconds per page) and swaps each page to a 1.5× PNG as it scrolls into view (about a third of the 2× byte size). Every page carries an anchor (`#p40`); the page box at the top scrolls to the requested page.
-- Outline: the PDF bookmarks are read once in the render child and cached per file (re-read only when the file changes), flattened to title / level / page number. A PDF without bookmarks returns an empty list and the viewer hides the entry.
+- Outline: the PDF bookmarks are read once in the render child and cached per file (re-read only when the file changes), flattened to title / level / page number. A PDF without bookmarks returns an empty list and the viewer hides the entry. The `pdf-text` outline mode also attaches each bookmark to the printed page label where it starts.
+- The two page numbers are for display only: viewer page images, URL paths and page boxes always use PDF page order; the printed label appears only in `pdf-text` and highlight captions as a footer identifier and is never used as a jump parameter.
 - Replacing the document preview is done by the browser half (`src/entry.jsx`): it registers a PDF renderer with `priority: 'extension'` whose body is an iframe pointing at the host's same-origin entry `/dsh-pdf-jump/view?path=…`; the host answers with a 302 to the local viewer page, so the client never hard-codes the port.
 - A quote reaches the prompt box through two channels: in the document preview the viewer is an iframe and posts to the client half directly; in a sidebar tab the page runs inside an Electron `<webview>`, which cannot reach the host window, so the viewer drops the quote into its own queue (`/q`) and the client pulls it every 250 ms from the same-origin `/dsh-pdf-jump/pending` route before inserting it into the owning session; each quote is drained once.
 - In-page ask: the viewer POSTs the selected text, the question and the file id to `/ask`; the host pulls the document text from the existing full-text index (the whole book when it fits within ~80k characters, otherwise the pages most relevant to the question) and hands it to the current session's model, streaming the answer as NDJSON. The panel first shows whether the whole book or an excerpt was attached. No session is created and nothing is written to disk.
@@ -184,7 +216,8 @@ The plugin has no settings page; the only user setting in the UI is the theme (l
 ## Limitations
 
 - `pdf-open`'s native preview needs a sidebar plugin that registers the `sidebar_open` tool; that feature is off by default and must be enabled in its settings ("model opens the sidebar"). Without it, `pdf-open` falls back to the `pdf-view` renderer; no third-party plugin is needed just to read PDFs.
-- `pdf-view` pages are images, but the viewer lays a transparent text layer over each page for selection and copying; scanned pages have no text layer to select, find, or read (`pdf-text` says so when the requested pages are blank). Install the `dsh-pdf` plugin and use its `pdf_extract_text` when you need coordinates or fonts.
+- `pdf-view` pages are images, but the viewer lays a transparent text layer over each page for selection and copying; scanned pages have no text layer to select, find, or read (`pdf-text` says no text was extracted and points to the official-tool fallback). Install the `dsh-pdf` plugin and use its `pdf_extract_text` when you need coordinates or fonts.
+- Network PDFs only cover public http(s) links that are directly reachable: links needing login, cookies, a CAPTCHA or JavaScript cannot be fetched; one file is capped at 200 MB with a default 45 s fetch timeout. The official `dsh-pdf` tools only accept local files, so a network source needs saving locally before that fallback.
 - Rendering needs the `@napi-rs/canvas` prebuilt binary, which covers Windows, macOS and Linux on x64/arm64.
 
 ## Troubleshooting
